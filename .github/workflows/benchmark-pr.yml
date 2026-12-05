@@ -1,7 +1,7 @@
 name: Benchmark PR
 
 # "[q:<id>]" is how the queue (scripts/bench_queue.py) finds the run it started for a job.
-run-name: ${{ format('Benchmark PR #{0} · {1}{2}', inputs.pr, inputs.framework, inputs.job != '' && format(' [q:{0}]', inputs.job) || '') }}
+run-name: "${{ format('Benchmark PR #{0} · {1}{2}', inputs.pr, inputs.framework, inputs.job != '' && format(' [q:{0}]', inputs.job) || '') }}"
 
 on:
   workflow_dispatch:
