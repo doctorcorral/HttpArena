@@ -2,7 +2,7 @@
 // a job moves and once a minute; this draws it. Between snapshots the clock runs here - the
 // countdown every second, the "in 2 h" texts every half minute - against the server's time.
 
-const REPO = 'https://github.com/MDA2AV/HttpArena';
+const REPO = 'https://github.com/http-arena/HttpArena';
 const $ = (id) => document.getElementById(id);
 
 let snap = null;

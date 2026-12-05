@@ -276,7 +276,7 @@ def gh_json(path: str):
 
 
 def repo() -> str:
-    return os.environ.get("GITHUB_REPOSITORY", "MDA2AV/HttpArena")
+    return os.environ.get("GITHUB_REPOSITORY", "http-arena/HttpArena")
 
 
 def output(**values):

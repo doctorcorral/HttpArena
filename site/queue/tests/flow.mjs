@@ -35,8 +35,8 @@ function registration(pr, requester, framework, extra = {}) {
   return {
     pr, prTitle: `Test <b>${pr}</b>`, prAuthor: requester, requester, association: 'CONTRIBUTOR',
     command: 'benchmark', framework, profile: 'baseline,json-tls', save: false, compare: '',
-    specOnly: false, resilienceOnly: false, commentUrl: `https://github.com/MDA2AV/HttpArena/pull/${pr}#issuecomment-1`,
-    requestUrl: 'https://github.com/MDA2AV/HttpArena/actions/runs/1', ...extra
+    specOnly: false, resilienceOnly: false, commentUrl: `https://github.com/http-arena/HttpArena/pull/${pr}#issuecomment-1`,
+    requestUrl: 'https://github.com/http-arena/HttpArena/actions/runs/1', ...extra
   };
 }
 
@@ -78,7 +78,7 @@ check(r.json.reason === 'claimed' && r.json.job.id === b && r.json.job.signature
 r = await call('POST', 'api/ops/claim');
 check(r.json.reason === 'busy' && !r.json.job, 'nothing else is claimed while one is dispatched');
 
-await call('POST', `api/ops/jobs/${b}/dispatched`, { runId: 42, runUrl: 'https://github.com/MDA2AV/HttpArena/actions/runs/42' });
+await call('POST', `api/ops/jobs/${b}/dispatched`, { runId: 42, runUrl: 'https://github.com/http-arena/HttpArena/actions/runs/42' });
 r = await call('GET', 'api/ops/current');
 check(r.json.active.length === 1 && r.json.active[0].runId === 42, 'current names the run on the bench host');
 
