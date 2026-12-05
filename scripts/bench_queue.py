@@ -159,7 +159,7 @@ def resolve(spec: dict, pr_tree: Path, main_meta) -> list[dict]:
     An entry's type comes from main when main has it (`main_meta(name)`), so a pull request
     cannot promote its own entry to flagship for the queue's sake; a new entry's comes from the
     pull request. `cooldown` is what benchmark.sh at this commit will spend cooling the CPU:
-    before every test but the first, and between the runs of each.
+    before every test, and between the runs of each.
     """
     wanted = [p for p in (spec.get("profile") or "").split(",") if p]
     known = profile_order(pr_tree)
@@ -194,7 +194,7 @@ def resolve(spec: dict, pr_tree: Path, main_meta) -> list[dict]:
         cooldown = 0
         if pause and not spec.get("spec_only") and not spec.get("resilience_only"):
             n = sum(counts.get(p, 1) for p in profiles)
-            cooldown = n * (pause[2] - 1) * pause[1] + max(0, n - 1) * pause[0]
+            cooldown = n * (pause[2] - 1) * pause[1] + n * pause[0]
         units.append({
             "framework": name,
             "type": str(on_main.get("type") or meta.get("type") or "")[:32],

@@ -94,9 +94,9 @@ class ResolveTests(unittest.TestCase):
 
     def test_the_cooldown_is_what_benchmark_sh_at_that_commit_will_wait(self):
         self.pace(30, 15)
-        # baseline (1 connection count) + json-tls (2): 3 tests of 3 runs -> 3 x 2 x 15 s, and 2 x 30 s between them
-        self.assertEqual(self.resolve("paozhu")[0]["cooldown"], 3 * 2 * 15 + 2 * 30)
-        self.assertEqual(self.resolve("paozhu", "baseline")[0]["cooldown"], 2 * 15)
+        # baseline (1 connection count) + json-tls (2): 3 tests of 3 runs -> 3 x 2 x 15 s, and 30 s before each
+        self.assertEqual(self.resolve("paozhu")[0]["cooldown"], 3 * 2 * 15 + 3 * 30)
+        self.assertEqual(self.resolve("paozhu", "baseline")[0]["cooldown"], 2 * 15 + 30)
         self.assertEqual(self.resolve("paozhu", spec_only=True)[0]["cooldown"], 0)
 
     def test_every_test_the_entry_subscribes_to_that_benchmark_sh_knows(self):
