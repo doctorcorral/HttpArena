@@ -50,12 +50,10 @@ jobs:
           # Frameworks this PR touches — the auto-detect fallback when -f is omitted.
           CHANGED=$(gh api "/repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' | grep '^frameworks/' | cut -d'/' -f2 | sort -u || true)
 
-          # Shared flags: -t <test>[,<test>...], --save
+          # Shared flags: -t <test>[,<test>...]. Every run saves its results, so
+          # --save is not needed; written anyway, it changes nothing.
           EXPLICIT_TEST=$(echo "$COMMENT_BODY" | grep -oP '/benchmark[a-z-]*\s+.*-t\s+\K\S+' || echo "")
-          SAVE_FLAG=""
-          if echo "$COMMENT_BODY" | grep -q '\-\-save'; then
-            SAVE_FLAG="true"
-          fi
+          SAVE_FLAG="true"
 
           # These values come from a PR comment, which anyone can write, and are
           # interpolated into later steps. Restrict them to the characters a
@@ -67,8 +65,8 @@ jobs:
           # -t is one test or a comma-separated list; every name passes the same
           # check, duplicates are dropped and the order is kept. A list with a
           # name that fails the check is rejected outright instead of being
-          # reduced to "all tests": combined with --save that would dispatch a
-          # full run nobody asked for.
+          # reduced to "all tests": that would run, and save, a full run nobody
+          # asked for.
           RAW_TEST="$EXPLICIT_TEST"
           EXPLICIT_TEST=""
           BAD_TEST=false
@@ -152,14 +150,13 @@ jobs:
       # Pre-check that origin/main can auto-merge into the PR. The actual
       # merge happens inside benchmark-pr.yml when the run reaches the bench
       # host; doing the dry-run here rejects conflicting PRs before a run that
-      # is guaranteed to abort takes a place in the queue.
-      # Skipped for non-save runs since they don't push back. The fetch takes
-      # no --depth: the checkout has full history, and a shallow fetch cuts
+      # is guaranteed to abort takes a place in the queue. Every run saves, and a
+      # saved run merges main first. The fetch takes no --depth: the checkout has full history, and a shallow fetch cuts
       # main's tip off from its parents, so the dry run fails with "refusing
       # to merge unrelated histories" for any branch behind main and passes
       # only for one already up to date with it.
       - name: Check main merges into PR
-        if: steps.parse.outputs.save == 'true' && steps.parse.outputs.framework != ''
+        if: steps.parse.outputs.framework != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -170,11 +167,11 @@ jobs:
             git merge --abort 2>/dev/null || true
             gh pr comment "${{ steps.parse.outputs.pr }}" \
               --repo "${{ github.repository }}" \
-              --body "⚠️ \`/benchmark --save\` cannot start: \`main\` has diverged and cannot be auto-merged into this branch. Please merge or rebase \`main\` manually, push, and re-run \`/benchmark --save\`."
+              --body "⚠️ \`/benchmark\` cannot start: \`main\` has diverged and cannot be auto-merged into this branch, which every run does before it saves its results. Please merge or rebase \`main\` manually, push, and ask again."
             exit 1
           fi
-          # Discard the merged state — actual merge runs in benchmark-pr.yml
-          # after maintainer approval. main may move between now and then.
+          # Discard the merged state — the actual merge runs in benchmark-pr.yml
+          # when the run reaches the bench host. main may move between now and then.
           git merge --abort 2>/dev/null || true
 
       - name: React to comment
@@ -240,7 +237,7 @@ jobs:
   #
   # Runs the suites the framework lists in "spec" (meta.json) and nothing else,
   # through the same benchmark-pr.yml job as /benchmark: the same approval, the
-  # same results comment and, with --save, the same commit onto the PR branch.
+  # same results comment and the same commit onto the PR branch.
   # Matched only at the start of a comment: /spec is also the name of a route,
   # and a comment that merely mentions it must not start a run.
 
@@ -289,10 +286,8 @@ jobs:
               *) FRAMEWORK="${FRAMEWORK:+$FRAMEWORK,}$fw" ;;
             esac
           done
-          SAVE_FLAG=""
-          if echo "$COMMENT_BODY" | grep -q -- '--save'; then
-            SAVE_FLAG="true"
-          fi
+          # every run saves its results; --save is not needed
+          SAVE_FLAG="true"
 
           echo "framework=$FRAMEWORK" >> "$GITHUB_OUTPUT"
           echo "save=$SAVE_FLAG" >> "$GITHUB_OUTPUT"
@@ -304,10 +299,10 @@ jobs:
           PR_NUMBER: ${{ github.event.issue.number }}
           REPO: ${{ github.repository }}
 
-      # Same pre-check as /benchmark --save: reject a branch main cannot merge
+      # Same pre-check as /benchmark: reject a branch main cannot merge
       # into before a run that would abort takes a place in the queue.
       - name: Check main merges into PR
-        if: steps.parse.outputs.save == 'true' && steps.parse.outputs.framework != ''
+        if: steps.parse.outputs.framework != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -318,7 +313,7 @@ jobs:
             git merge --abort 2>/dev/null || true
             gh pr comment "${{ steps.parse.outputs.pr }}" \
               --repo "${{ github.repository }}" \
-              --body "⚠️ \`/spec --save\` cannot start: \`main\` has diverged and cannot be auto-merged into this branch. Please merge or rebase \`main\` manually, push, and re-run \`/spec --save\`."
+              --body "⚠️ \`/spec\` cannot start: \`main\` has diverged and cannot be auto-merged into this branch, which every run does before it saves its results. Please merge or rebase \`main\` manually, push, and ask again."
             exit 1
           fi
           git merge --abort 2>/dev/null || true
@@ -387,7 +382,7 @@ jobs:
   # Runs the resilience suite (scripts/resilience.sh) for the entries that opt in
   # with "resilience" in meta.json and nothing else, through the same
   # benchmark-pr.yml job as /benchmark and /spec: the same approval, and with
-  # --save the same commit onto the PR branch. The full report is posted as its
+  # the same commit onto the PR branch. The full report is posted as its
   # own comment. Matched only at the start of a comment, like /spec.
 
   acknowledge-resilience:
@@ -435,10 +430,8 @@ jobs:
               *) FRAMEWORK="${FRAMEWORK:+$FRAMEWORK,}$fw" ;;
             esac
           done
-          SAVE_FLAG=""
-          if echo "$COMMENT_BODY" | grep -q -- '--save'; then
-            SAVE_FLAG="true"
-          fi
+          # every run saves its results; --save is not needed
+          SAVE_FLAG="true"
 
           echo "framework=$FRAMEWORK" >> "$GITHUB_OUTPUT"
           echo "save=$SAVE_FLAG" >> "$GITHUB_OUTPUT"
@@ -450,10 +443,10 @@ jobs:
           PR_NUMBER: ${{ github.event.issue.number }}
           REPO: ${{ github.repository }}
 
-      # Same pre-check as /benchmark --save: reject a branch main cannot merge
+      # Same pre-check as /benchmark: reject a branch main cannot merge
       # into before a run that would abort takes a place in the queue.
       - name: Check main merges into PR
-        if: steps.parse.outputs.save == 'true' && steps.parse.outputs.framework != ''
+        if: steps.parse.outputs.framework != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -464,7 +457,7 @@ jobs:
             git merge --abort 2>/dev/null || true
             gh pr comment "${{ steps.parse.outputs.pr }}" \
               --repo "${{ github.repository }}" \
-              --body "⚠️ \`/resilience --save\` cannot start: \`main\` has diverged and cannot be auto-merged into this branch. Please merge or rebase \`main\` manually, push, and re-run \`/resilience --save\`."
+              --body "⚠️ \`/resilience\` cannot start: \`main\` has diverged and cannot be auto-merged into this branch, which every run does before it saves its results. Please merge or rebase \`main\` manually, push, and ask again."
             exit 1
           fi
           git merge --abort 2>/dev/null || true

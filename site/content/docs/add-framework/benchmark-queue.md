@@ -15,15 +15,18 @@ Comment on your pull request:
 
 | Command | Runs |
 |---|---|
-| `/benchmark -f <entry> [-t <test>,...] [--save]` | the entry's tests, or the ones named |
+| `/benchmark -f <entry> [-t <test>,...]` | the entry's tests, or the ones named |
 | `/benchmark-multiple -f <entry>,<entry>` | several entries in one run |
 | `/benchmark-test -t <test>` | every entry subscribed to a test |
-| `/spec -f <entry> [--save]` | the compliance suites the entry lists in `spec` |
-| `/resilience -f <entry> [--save]` | the [resilience suite](/docs/test-profiles/resilience/), for entries that opt in |
+| `/spec -f <entry>` | the compliance suites the entry lists in `spec` |
+| `/resilience -f <entry>` | the [resilience suite](/docs/test-profiles/resilience/), for entries that opt in |
 
 The run joins the queue straight away, and the pull request gets a comment with its place and its
-estimated start. The pull request's head at that moment is the commit measured: to measure a newer
-commit, ask again. A new request for the same run replaces the older one that has not started.
+estimated start. Every run saves its results, no `--save` needed: they are committed to the pull
+request, after `main` is merged into it, and reach the board when it merges. A branch that cannot
+merge `main` has to be rebased first, and a fork has to allow edits from maintainers. The pull
+request's head at that moment is the commit measured: to measure a newer commit, ask again. A new
+request for the same run replaces the older one that has not started.
 
 ## The order
 

@@ -86,8 +86,8 @@ function what(j) {
 }
 
 function flags(j) {
+  // every run saves its results now, so --save says nothing and is not shown
   const out = [`<span class="chip c-flag">${esc(j.command)}</span>`];
-  if (j.save) out.push('<span class="chip c-flag" title="Results are committed to the pull request">--save</span>');
   if (j.compare) out.push(`<span class="chip c-flag">compare ${esc(j.compare)}</span>`);
   return out.join('');
 }

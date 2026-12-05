@@ -139,7 +139,7 @@ jobs:
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           echo "Benchmarking $COUNT framework(s): $LIST"
 
-      # When --save is requested, merge origin/main into the PR branch first.
+      # When saving (every queued run saves), merge origin/main into the PR branch first.
       # The bot commits its results back to the PR head; on an old branch the
       # site/data/*.json files have drifted vs. main and the bot commit
       # immediately makes the PR CONFLICTING. Merging main here lands the
@@ -157,7 +157,7 @@ jobs:
             git merge --abort 2>/dev/null || true
             gh pr comment "${{ inputs.pr }}" \
               --repo "${{ github.repository }}" \
-              --body "⚠️ \`/benchmark --save\` aborted: \`main\` has diverged and cannot be auto-merged into this branch. Please merge or rebase \`main\` manually, push, and re-run \`/benchmark --save\`."
+              --body "⚠️ The run was stopped before it measured anything: \`main\` has diverged and cannot be auto-merged into this branch, which every run does before it saves its results. Please merge or rebase \`main\` manually, push, and ask again."
             exit 1
           fi
 
