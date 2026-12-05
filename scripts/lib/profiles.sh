@@ -110,13 +110,14 @@ declare -A PROFILES=(
     # seconds (250K req/s at the million), and measures every step for 10 s once
     # its new connections are up. The run stops at the first step whose
     # connections fail - not set up in time, closed by the server, errored, or
-    # left unanswered - or whose p99 goes over 100 ms (CONN_RAMP_P99), and the
+    # left unanswered - or whose p99 goes over 1 s (CONN_RAMP_P99), after up to
+    # three windows (CONN_RAMP_TRIES; the million always takes three), and the
     # entry is scored on how many it held, times what
     # holding them cost at that step (latency_score.RAMPED): CPU per request,
     # memory per connection, p50 and p99. The million is the ceiling, the last
     # step. Spread over 127.0.0.1-.32, 31,250 to an address; scripts/conn_hold.py
-    # owns everything around the load. Needs gcannon >= 0.11.0 (--ramp-p99 with
-    # --rate). CON-5M is reference-only and runs only for the entries on
+    # owns everything around the load. Needs gcannon >= 0.12.0 (--ramp-p99 with
+    # --rate, --ramp-tries). CON-5M is reference-only and runs only for the entries on
     # scripts/connections-5m-allowlist.json.
     [connections-1m]="1|0|0-31,64-95|1000000|connections-1m"
     [json-comp]="1|0|0-31,64-95|4096,16384|json-compressed"

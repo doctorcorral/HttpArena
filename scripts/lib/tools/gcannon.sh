@@ -29,7 +29,7 @@ CONN5M_WARMUP_MAX="${CONN5M_WARMUP_MAX:-300}"
 CONN5M_SETTLE="${CONN5M_SETTLE:-30}"
 
 # connections-1m and connections-1m-tls: how many connections a server holds,
-# grown a step at a time with gcannon's step ramp (>= 0.11.0: --ramp-p99 with
+# grown a step at a time with gcannon's step ramp (>= 0.12.0: --ramp-p99 with
 # --rate). From CONN_RAMP_START connections, CONN_RAMP_STEP more a step, up to
 # the profile's million. --rate is the rate at the million, 250K req/s: every
 # connection sends one request every four seconds, so a step of n connections
@@ -37,11 +37,15 @@ CONN5M_SETTLE="${CONN5M_SETTLE:-30}"
 # every connection handshakes first) for its new connections, runs
 # CONN_RAMP_SETTLE more seconds, then measures CONN_RAMP_WINDOW. The ramp stops
 # at the first step that fails: connections not set up in time, closed by the
-# server, errors, a request left unanswered, or a p99 over CONN_RAMP_P99 (100 ms,
-# three decades above the field's best p99 of ~0.12 ms, where the score's p99
-# term is already about zero). scripts/conn_hold.py reports the last step that
+# server, errors, a request left unanswered, or a p99 over CONN_RAMP_P99 (1 s: the
+# score's p99 term is already zero by ~120 ms, so the threshold only stops a
+# server that stalls, and a garbage-collected runtime's pauses aren't one). A
+# failing step is measured again, up to CONN_RAMP_TRIES windows, and passes if
+# one does: a server that has just taken a step's connections may still be
+# settling. The million always takes every window, and gcannon reports the best
+# (lowest p99). scripts/conn_hold.py reports that window of the last step that
 # passed: how many connections it held, and the server's CPU and memory over
-# exactly its window. Over 127.0.0.1-.CONN1M_ADDRS, 31,250 to an address at the
+# exactly that window. Over 127.0.0.1-.CONN1M_ADDRS, 31,250 to an address at the
 # million. Both share CONN5M_CONNECT_LIMIT.
 GCANNON_RATE_CONNECTIONS_1M="${GCANNON_RATE_CONNECTIONS_1M:-250000}"
 CONN1M_ADDRS="${CONN1M_ADDRS:-32}"
@@ -51,7 +55,8 @@ CONN_RAMP_WINDOW="${CONN_RAMP_WINDOW:-10}"
 CONN_RAMP_SETTLE="${CONN_RAMP_SETTLE:-5}"
 CONN_RAMP_WARMUP_MAX="${CONN_RAMP_WARMUP_MAX:-60}"
 CONN_RAMP_WARMUP_MAX_TLS="${CONN_RAMP_WARMUP_MAX_TLS:-90}"
-CONN_RAMP_P99="${CONN_RAMP_P99:-100ms}"
+CONN_RAMP_P99="${CONN_RAMP_P99:-1s}"
+CONN_RAMP_TRIES="${CONN_RAMP_TRIES:-3}"
 
 # ── Build arguments ─────────────────────────────────────────────────────────
 
@@ -158,6 +163,7 @@ gcannon_build_args() {
                   --args-- "$url"
                   -c "$conns" -t "$THREADS" -d "${CONN_RAMP_WINDOW}s"
                   --ramp "$CONN_RAMP_START" --ramp-step "+$CONN_RAMP_STEP" --ramp-p99 "$CONN_RAMP_P99"
+                  --ramp-tries "$CONN_RAMP_TRIES"
                   --rate "$GCANNON_RATE_CONNECTIONS_1M" --addr-span "$CONN1M_ADDRS"
                   --connect-limit "$CONN5M_CONNECT_LIMIT"
                   --warmup-max "${warm}s" --settle "${CONN_RAMP_SETTLE}s" --json)
@@ -228,7 +234,7 @@ _gcannon_hold_run() {
     case "$profile" in
         connections-1m|connections-1m-tls)
             local steps=$(( (conns - CONN_RAMP_START + CONN_RAMP_STEP - 1) / CONN_RAMP_STEP + 1 ))
-            limit=$(( steps * 2 * (warm + CONN_RAMP_SETTLE + CONN_RAMP_WINDOW) + 300 )) ;;
+            limit=$(( steps * (warm + CONN_RAMP_SETTLE + CONN_RAMP_TRIES * CONN_RAMP_WINDOW) + 300 )) ;;
     esac
     timeout "$limit" python3 "$SCRIPT_DIR/conn_hold.py" \
         --profile "$profile" --conns "$conns" --rate "$rate" --port "$hport" \

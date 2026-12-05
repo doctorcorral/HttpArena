@@ -71,7 +71,7 @@ CATALOG = [
         #
         # CON-1M, CON-1M-TLS: a step ramp on gcannon, from 1,024 connections, 100K
         # more a step, up to a million, stopped at the first step whose connections
-        # fail or whose p99 goes over 100 ms; the row is the last step that passed (latency_score.RAMPED). Scored
+        # fail or whose p99 goes over 1 s (after up to three windows); the row is the last step that passed (latency_score.RAMPED). Scored
         # for frameworks and engines, not infrastructure, like the other
         # fixed-rate profiles.
         ("connections-1m", "CON-1M", "Score out of 100: connections held on a ramp to one million (100K a step, one request per connection every 4 s), times CPU per request, memory per connection, p50 and p99 at the last step held.",

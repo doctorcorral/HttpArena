@@ -3,7 +3,7 @@
 
 connections-5m holds five million keep-alive connections and paces requests
 across them. connections-1m and connections-1m-tls grow theirs a step at a time
-instead, up to a million (gcannon >= 0.11.0: --ramp-p99 with --rate), until a
+instead, up to a million (gcannon >= 0.12.0: --ramp-p99 with --rate), until a
 step's connections fail or its p99 goes over the threshold; the summary is then
 the last step that passed, and says how many connections it held. gcannon does
 the load itself in one process, ~3.3 KiB a connection. What this wrapper adds is
@@ -69,8 +69,9 @@ CLOSES_ITSELF = (0, 8, 3)
 # that never finished connecting.
 MIN_VERSION_TLS = (0, 8, 4)
 # The step ramp (--ramp-p99) with --rate; a step fails when the server closes
-# connections; each step's window marked on stderr (gcannon#36).
-MIN_VERSION_RAMP = (0, 11, 0)
+# connections; each step's window marked on stderr (gcannon#36, 0.11.0); and
+# --ramp-tries, with ramp.best naming the window the results describe (0.12.0).
+MIN_VERSION_RAMP = (0, 12, 0)
 
 
 def log(msg: str) -> None:
@@ -216,7 +217,7 @@ def run(args, prefix: list[str], gargs: list[str]) -> dict:
     need = MIN_VERSION_RAMP if ramp else MIN_VERSION_TLS if tls else MIN_VERSION
     if ver is None or ver < need:
         # prefix[-1] is the image or the binary: which gcannon was asked
-        why = ("the step ramp with --rate" if ramp else
+        why = ("the step ramp with --rate and --ramp-tries" if ramp else
                "--connect-limit held through the TLS handshake" if tls else
                "--settle, and --rate with every thread spread over the whole interval")
         return _error(args, "%s needs gcannon >= %s (%s); %s %s"
@@ -338,23 +339,23 @@ STEP_EDGE = re.compile(r"^gcannon: step (\d+) window (open|closed)")
 
 
 def _ramp_summary(args, g: dict, edges: dict) -> dict:
-    """The last step of a step ramp that passed, in the shape of the fixed-rate summary,
-    plus how many connections it held and why the ramp stopped.
+    """The window gcannon reports for a step ramp - the best (lowest p99) of the last
+    step that passed, ramp.best - in the shape of the fixed-rate summary, plus how many
+    connections it held and why the ramp stopped.
 
-    gcannon's own results describe that step (latency, status classes); its rate and
-    the server's CPU and memory come from the step's own window. The offered rate is
+    gcannon's own results describe that window (latency, status classes); its rate and
+    the server's CPU and memory come from the same window's edges. The offered rate is
     the step's: --rate is the rate at -c, one request per connection every c/rate."""
     ramp = g.get("ramp") or {}
     windows = ramp.get("steps") or []
-    passed = [i for i, w in enumerate(windows) if w.get("pass")]
+    i = ramp.get("best", -1)
     reached = int(ramp.get("max_connections") or 0)
     stopped = ramp.get("stopped") or "unknown"
     log(f"held {reached} of {args.conns} connections; the ramp stopped: {stopped}")
-    if not passed:
+    if not isinstance(i, int) or not 0 <= i < len(windows) or not windows[i].get("pass"):
         out = _error(args, f"no step of the ramp passed (stopped: {stopped})")
         out.update(connections_reached=0, ramp_stopped=stopped, ramp_steps=len(windows))
         return out
-    i = passed[-1]
     w = windows[i]
     edge = edges.get(i + 1, {})   # gcannon numbers the windows from 1
     cpu_win = (edge["cpu_close"] - edge["cpu_open"]) \
