@@ -69,14 +69,14 @@ CATALOG = [
         # fleet costs - CPU per request, memory, p50 and p99 - against the best
         # in the field, times the share of the rate delivered.
         #
-        # CON-1M, CON-1M-TLS: a step ramp on gcannon, from 1,024 connections, 50K
+        # CON-1M, CON-1M-TLS: a step ramp on gcannon, from 1,024 connections, 100K
         # more a step, up to a million, stopped at the first step whose connections
-        # fail; the row is the last step that passed (latency_score.RAMPED). Scored
+        # fail or whose p99 goes over 100 ms; the row is the last step that passed (latency_score.RAMPED). Scored
         # for frameworks and engines, not infrastructure, like the other
         # fixed-rate profiles.
-        ("connections-1m", "CON-1M", "Score out of 100: connections held on a ramp to one million (50K a step, one request per connection every 4 s), times CPU per request, memory per connection, p50 and p99 at the last step held.",
+        ("connections-1m", "CON-1M", "Score out of 100: connections held on a ramp to one million (100K a step, one request per connection every 4 s), times CPU per request, memory per connection, p50 and p99 at the last step held.",
                                                     [1000000],           [1000000],       True,True,False),
-        ("connections-1m-tls", "CON-1M-TLS", "Score out of 100: TLS 1.3 sessions held on a ramp to one million (50K a step, one request per connection every 4 s), times CPU per request, memory per connection, p50 and p99 at the last step held.",
+        ("connections-1m-tls", "CON-1M-TLS", "Score out of 100: TLS 1.3 sessions held on a ramp to one million (100K a step, one request per connection every 4 s), times CPU per request, memory per connection, p50 and p99 at the last step held.",
                                                     [1000000],           [1000000],       True,True,False),
         # CON-5M: five million at 1.25M req/s on gcannon. Reference-only, and it
         # runs only for the entries on scripts/connections-5m-allowlist.json: the

@@ -105,7 +105,7 @@ declare -A PROFILES=(
     # the server: a --connect-limit slot is held until its handshake is done.
     [connections-1m-tls]="1|0|0-31,64-95|1000000|connections-1m-tls"
     # CON-1M: how many keep-alive connections a server holds, up to a million.
-    # gcannon's step ramp (tools/gcannon.sh) opens 1,024 connections, then 50K
+    # gcannon's step ramp (tools/gcannon.sh) opens 1,024 connections, then 100K
     # more a step, each connection sending the baseline GET once every four
     # seconds (250K req/s at the million), and measures every step for 10 s once
     # its new connections are up. The run stops at the first step whose

@@ -341,7 +341,7 @@ run_one() {
     # BEST_M would carry stale metrics from a previous profile.
     local best_rps=-1 best_output="" best_cpu="0%" best_mem="0MiB" best_breakdown=""
     local best_cpu_usec="" best_rate_ratio=""
-    # A step ramp is one run (CONN_RAMP_RUNS): its twenty-odd steps are measured
+    # A step ramp is one run (CONN_RAMP_RUNS): its eleven steps are measured
     # windows already, and a failing one is measured twice before the ramp stops.
     local RUNS="$RUNS"
     case "$endpoint" in connections-1m|connections-1m-tls) RUNS="${CONN_RAMP_RUNS:-1}" ;; esac

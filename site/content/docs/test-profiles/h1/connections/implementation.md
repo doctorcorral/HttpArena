@@ -11,7 +11,7 @@ A fleet of keep-alive connections is held against the server, and `GET /baseline
 | | CON-1M | CON-1M-TLS | CON-5M |
 |---|---|---|---|
 | Profile | `connections-1m` | `connections-1m-tls` | `connections-5m` |
-| Connections | 1,024 to 1,000,000, 50,000 more a step | the same, over TLS 1.3 | 5,000,000 |
+| Connections | 1,024 to 1,000,000, 100,000 more a step | the same, over TLS 1.3 | 5,000,000 |
 | Rate | one request per connection every 4s: 250,000 req/s at the million | the same | 1,250,000 req/s |
 | Server addresses | 127.0.0.1-.32, port 8080 | 127.0.0.1-.32, port 8081 | 127.0.0.1-.160, port 8080 |
 | Load generator | [gcannon, step ramp](#con-1m-and-con-1m-tls-the-step-ramp) | [gcannon, step ramp](#con-1m-and-con-1m-tls-the-step-ramp) | [one gcannon](#con-5m-one-gcannon) |
@@ -52,7 +52,7 @@ One [gcannon](/docs/load-generators/h1/gcannon/) process (0.11.0 or later) grows
 |---|---|---|
 | URL | `http://127.0.0.1:8080/baseline11?a=1&b=2` | `https://127.0.0.1:8081/baseline11?a=1&b=2` |
 | `-c` / `-t` | 1,000,000 (the last step) / 64 | 1,000,000 / 64 |
-| `--ramp` / `--ramp-step` | 1,024 / +50,000 | 1,024 / +50,000 |
+| `--ramp` / `--ramp-step` | 1,024 / +100,000 | 1,024 / +100,000 |
 | `--ramp-p99` | 100ms | 100ms |
 | `--rate` | 250,000 (the rate at the million) | 250,000 |
 | `--addr-span` | 32 | 32 |
@@ -61,7 +61,7 @@ One [gcannon](/docs/load-generators/h1/gcannon/) process (0.11.0 or later) grows
 | `--settle` (per step) | 5s | 5s |
 | `-d` (per step) | 10s | 10s |
 
-The ramp runs 1,024 connections, then 51,024, 101,024 and so on to 1,000,000: 21 steps. Each step opens its new connections and waits up to `--warmup-max` for them, runs `--settle` more seconds, then **measures 10 seconds**. Every connection keeps one request every four seconds throughout, so a step offers a quarter of a request per second for each connection it holds: 12,756 req/s at 51,024, 250,000 at the million. A connection's send time within the four seconds comes from its index with the bits mirrored, so whatever the step, its connections are spread evenly over the interval rather than firing in waves.
+The ramp runs 1,024 connections, then 101,024, 201,024 and so on to 901,024, and last 1,000,000: 11 steps. Each step opens its new connections and waits up to `--warmup-max` for them, runs `--settle` more seconds, then **measures 10 seconds**. Every connection keeps one request every four seconds throughout, so a step offers a quarter of a request per second for each connection it holds: 25,256 req/s at 101,024, 250,000 at the million. A connection's send time within the four seconds comes from its index with the bits mirrored, so whatever the step, its connections are spread evenly over the interval rather than firing in waves.
 
 **A step fails**, and the ramp stops, when:
 
@@ -95,7 +95,7 @@ One [gcannon](/docs/load-generators/h1/gcannon/) process holds the whole fleet, 
 
 Every connection handshakes once, TLS 1.3 without certificate verification (the bench certificate is self-signed), and then carries its requests encrypted. gcannon hands each session to kernel TLS after the handshake and frees its own TLS state, so the client costs about what it does in plaintext, and what the profile adds is the TLS state the server keeps per connection.
 
-A connection counts against `--connect-limit` until its handshake is done, so at most 64 handshakes per client thread wait on the server at a time, and each step connects as fast as the server completes them. A step allows 90 seconds for its 50,000 handshakes.
+A connection counts against `--connect-limit` until its handshake is done, so at most 64 handshakes per client thread wait on the server at a time, and each step connects as fast as the server completes them. A step allows 90 seconds for its 100,000 handshakes.
 
 ## CON-5M: by allowlist
 
@@ -121,7 +121,7 @@ A server holding five million connections may grow to its 128 GiB cap, so CON-5M
 | Parameter | Value |
 |-----------|-------|
 | Endpoint | `GET /baseline11?a=1&b=2` (GET only, no body); over TLS 1.3 on port 8081 for `connections-1m-tls` |
-| Connections | CON-1M, CON-1M-TLS: 1,024, then 50,000 more a step, up to 1,000,000 over 127.0.0.1-127.0.0.32; CON-5M: 5,000,000 over 127.0.0.1-127.0.0.160; 31,250 per address at the full fleet |
+| Connections | CON-1M, CON-1M-TLS: 1,024, then 100,000 more a step, up to 1,000,000 over 127.0.0.1-127.0.0.32; CON-5M: 5,000,000 over 127.0.0.1-127.0.0.160; 31,250 per address at the full fleet |
 | Offered rate | one request per connection every 4s: 250,000 req/s at a million (on CON-1M and CON-1M-TLS, a quarter of a request per second for each connection a step holds), 1,250,000 req/s on CON-5M |
 | CPU | cpuset `0-31,64-95` (32 cores, both threads) |
 | Memory cap | 128 GiB on CON-5M (`CONN5M_MEM_LIMIT`), 96 GiB on CON-1M and CON-1M-TLS (`CONN1M_MEM_LIMIT`); a server above it is OOM-killed |
