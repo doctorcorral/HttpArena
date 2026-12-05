@@ -6,7 +6,7 @@ description: "What to implement, what the listener must allow, how the step ramp
 {{< type-rules standard="Nothing new to implement - the profiles drive `GET /baseline11`, which the baseline profile already specifies and validates. What they ask of you is a server that holds as many connections as it can - up to a million on CON-1M and CON-1M-TLS, which score how far it gets, and five million on CON-5M: it must listen on every loopback address (0.0.0.0 or [::], not 127.0.0.1 or localhost), should not cap connections below the million, and must not close an idle keep-alive connection in under five seconds. Over TLS it also needs TLS 1.3 on the h1 TLS port, serving the same route. Memory per connection is a quarter of the score, so buffers and TLS state kept per connection count directly against it." tuned="May size buffers, pools and accept loops for the fleet, raise connection caps and idle timeouts, and set the runtime's heap and GC options. All of it is charged: memory is read from the container, which is capped at 128 GiB (96 GiB on the million-connection profiles)." engine="Same as above. An engine with a fixed-size connection table, or one that preallocates a full read buffer per connection, finds out here." >}}
 
 
-A fleet of keep-alive connections is held against the server, and `GET /baseline11?a=1&b=2` is paced across it: **one request per connection every four seconds**. At that rate the work per request is small, so what the profiles measure is what holding the fleet costs: the memory each connection keeps, the CPU a request carries while the rest of the fleet waits, and how long a request takes. CON-1M and CON-1M-TLS also measure how many connections the server holds at all: [the fleet grows a step at a time](#con-1m-and-con-1m-tls-the-step-ramp), from 1,024 connections up to a million, and the run stops at the first step the server cannot hold.
+A fleet of keep-alive connections is held against the server, and `GET /baseline11?a=1&b=2` is paced across it: **one request per connection every four seconds**. At that rate the work per request is small, so what the profiles measure is what holding the fleet costs: the memory each connection keeps, the CPU a request carries while the rest of the fleet waits, and how long a request takes. CON-1M and CON-1M-TLS also measure how many connections the server holds at all: [the fleet grows a step at a time](#con-1m-and-con-1m-tls-the-step-ramp), from 1,024 connections up to a million, and the run stops at the first step the server cannot hold, or holds with a p99 over 100 ms.
 
 | | CON-1M | CON-1M-TLS | CON-5M |
 |---|---|---|---|
@@ -53,6 +53,7 @@ One [gcannon](/docs/load-generators/h1/gcannon/) process (0.11.0 or later) grows
 | URL | `http://127.0.0.1:8080/baseline11?a=1&b=2` | `https://127.0.0.1:8081/baseline11?a=1&b=2` |
 | `-c` / `-t` | 1,000,000 (the last step) / 64 | 1,000,000 / 64 |
 | `--ramp` / `--ramp-step` | 1,024 / +50,000 | 1,024 / +50,000 |
+| `--ramp-p99` | 100ms | 100ms |
 | `--rate` | 250,000 (the rate at the million) | 250,000 |
 | `--addr-span` | 32 | 32 |
 | `--connect-limit` (per thread) | 64 | 64 |
@@ -64,13 +65,14 @@ The ramp runs 1,024 connections, then 51,024, 101,024 and so on to 1,000,000: 21
 
 **A step fails**, and the ramp stops, when:
 
+- its p99 went over 100 ms;
 - not every connection of the step was up within `--warmup-max`;
 - the server closed connections (gcannon reopens them, and counts each);
 - there were connect or read errors;
 - a request waited the whole window without an answer;
 - responses had a status other than 2xx, or there were none.
 
-A failing step is measured once more, straight away, so one noisy window doesn't end the ramp. The result is the **last step that passed**: how many connections it held is the "Held" column and multiplies the score, and its window gives the rate, the latency and, read by `conn_hold.py` at the window's edges, the server's CPU (cgroup `cpu.stat`) and memory (`memory.current` less the inactive file cache, as `docker stats` reports it). A ramp is one run: its windows are measured already, and a failing one twice.
+100 ms is three decades above the field's best p99 (about 0.12 ms at the million), where the score's [p99 term](#scoring) is already about zero: past it, a server answers, but doesn't hold the fleet the way a gateway must. A failing step is measured once more, straight away, so one noisy window doesn't end the ramp. The result is the **last step that passed**: how many connections it held is the "Held" column and multiplies the score, and its window gives the rate, the latency and, read by `conn_hold.py` at the window's edges, the server's CPU (cgroup `cpu.stat`) and memory (`memory.current` less the inactive file cache, as `docker stats` reports it). A ramp is one run: its windows are measured already, and a failing one twice.
 
 ### CON-5M: one gcannon
 
@@ -104,7 +106,7 @@ A server holding five million connections may grow to its 128 GiB cap, so CON-5M
 | field | meaning |
 |---|---|
 | `connections_reached` | CON-1M, CON-1M-TLS: the connections of the last step that passed ("Held" on the board), which multiplies the score |
-| `ramp_stopped` | CON-1M, CON-1M-TLS: why the next step failed (`setup`, `dropped`, `errors`, `silent`, `status`, `responses`), or `ceiling` when every step passed |
+| `ramp_stopped` | CON-1M, CON-1M-TLS: why the next step failed (`p99`, `setup`, `dropped`, `errors`, `silent`, `status`, `responses`), or `ceiling` when every step passed |
 | `connections_open` | connections still open when the window closed: on CON-5M the "Held" column |
 | `memory` | CON-1M, CON-1M-TLS: the container's memory at the last step that passed, scored per connection held. CON-5M: its peak across the run, the whole fleet included. A quarter of the score |
 | `cpu_usec` | server CPU microseconds over the window only (on the ramps, the last step's), read from cgroup v2 `cpu.stat` |
@@ -120,11 +122,11 @@ A server holding five million connections may grow to its 128 GiB cap, so CON-5M
 |-----------|-------|
 | Endpoint | `GET /baseline11?a=1&b=2` (GET only, no body); over TLS 1.3 on port 8081 for `connections-1m-tls` |
 | Connections | CON-1M, CON-1M-TLS: 1,024, then 50,000 more a step, up to 1,000,000 over 127.0.0.1-127.0.0.32; CON-5M: 5,000,000 over 127.0.0.1-127.0.0.160; 31,250 per address at the full fleet |
-| Offered rate | one request per connection every 4s: 250,000 req/s at a million (a quarter of that per connection held, a step at a time, on CON-1M and CON-1M-TLS), 1,250,000 req/s on CON-5M |
+| Offered rate | one request per connection every 4s: 250,000 req/s at a million (on CON-1M and CON-1M-TLS, a quarter of a request per second for each connection a step holds), 1,250,000 req/s on CON-5M |
 | CPU | cpuset `0-31,64-95` (32 cores, both threads) |
 | Memory cap | 128 GiB on CON-5M (`CONN5M_MEM_LIMIT`), 96 GiB on CON-1M and CON-1M-TLS (`CONN1M_MEM_LIMIT`); a server above it is OOM-killed |
 | Connect phase | at most 64 connects in flight per thread (over TLS, until the handshake is done); CON-1M, CON-1M-TLS: up to 60s (90s) a step, then 5s; CON-5M: up to 300s, then 30s at the full rate |
-| Window | CON-1M, CON-1M-TLS: 10s a step; CON-5M: 20s |
+| Window | CON-1M, CON-1M-TLS: 10s a step, failing over a p99 of 100 ms (`CONN_RAMP_P99`); CON-5M: 20s |
 | Runs | CON-1M, CON-1M-TLS: one ramp (`CONN_RAMP_RUNS`); CON-5M: 3, each on a fresh server, and the highest-scoring one is kept |
 | Load generator | [gcannon](/docs/load-generators/h1/gcannon/) under `scripts/conn_hold.py`: 0.11.0 or later for the step ramp (CON-1M, CON-1M-TLS), 0.8.2 or later for CON-5M |
 

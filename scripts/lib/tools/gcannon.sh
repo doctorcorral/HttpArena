@@ -29,18 +29,20 @@ CONN5M_WARMUP_MAX="${CONN5M_WARMUP_MAX:-300}"
 CONN5M_SETTLE="${CONN5M_SETTLE:-30}"
 
 # connections-1m and connections-1m-tls: how many connections a server holds,
-# grown a step at a time with gcannon's step ramp (>= 0.11.0: --ramp-step with
+# grown a step at a time with gcannon's step ramp (>= 0.11.0: --ramp-p99 with
 # --rate). From CONN_RAMP_START connections, CONN_RAMP_STEP more a step, up to
 # the profile's million. --rate is the rate at the million, 250K req/s: every
 # connection sends one request every four seconds, so a step of n connections
 # offers n/4 req/s. Each step waits up to CONN_RAMP_WARMUP_MAX (_TLS, where
 # every connection handshakes first) for its new connections, runs
 # CONN_RAMP_SETTLE more seconds, then measures CONN_RAMP_WINDOW. The ramp stops
-# at the first step that fails - connections not set up in time, closed by the
-# server, errors, a request left unanswered - and scripts/conn_hold.py reports
-# the last step that passed: how many connections it held, and the server's CPU
-# and memory over exactly its window. Over 127.0.0.1-.CONN1M_ADDRS, 31,250 to an
-# address at the million. Both share CONN5M_CONNECT_LIMIT.
+# at the first step that fails: connections not set up in time, closed by the
+# server, errors, a request left unanswered, or a p99 over CONN_RAMP_P99 (100 ms,
+# three decades above the field's best p99 of ~0.12 ms, where the score's p99
+# term is already about zero). scripts/conn_hold.py reports the last step that
+# passed: how many connections it held, and the server's CPU and memory over
+# exactly its window. Over 127.0.0.1-.CONN1M_ADDRS, 31,250 to an address at the
+# million. Both share CONN5M_CONNECT_LIMIT.
 GCANNON_RATE_CONNECTIONS_1M="${GCANNON_RATE_CONNECTIONS_1M:-250000}"
 CONN1M_ADDRS="${CONN1M_ADDRS:-32}"
 CONN_RAMP_START="${CONN_RAMP_START:-1024}"
@@ -49,6 +51,7 @@ CONN_RAMP_WINDOW="${CONN_RAMP_WINDOW:-10}"
 CONN_RAMP_SETTLE="${CONN_RAMP_SETTLE:-5}"
 CONN_RAMP_WARMUP_MAX="${CONN_RAMP_WARMUP_MAX:-60}"
 CONN_RAMP_WARMUP_MAX_TLS="${CONN_RAMP_WARMUP_MAX_TLS:-90}"
+CONN_RAMP_P99="${CONN_RAMP_P99:-100ms}"
 
 # ── Build arguments ─────────────────────────────────────────────────────────
 
@@ -154,7 +157,7 @@ gcannon_build_args() {
                   "$warm" "$CONN1M_ADDRS"
                   --args-- "$url"
                   -c "$conns" -t "$THREADS" -d "${CONN_RAMP_WINDOW}s"
-                  --ramp "$CONN_RAMP_START" --ramp-step "+$CONN_RAMP_STEP"
+                  --ramp "$CONN_RAMP_START" --ramp-step "+$CONN_RAMP_STEP" --ramp-p99 "$CONN_RAMP_P99"
                   --rate "$GCANNON_RATE_CONNECTIONS_1M" --addr-span "$CONN1M_ADDRS"
                   --connect-limit "$CONN5M_CONNECT_LIMIT"
                   --warmup-max "${warm}s" --settle "${CONN_RAMP_SETTLE}s" --json)

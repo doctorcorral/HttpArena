@@ -3,11 +3,11 @@
 
 connections-5m holds five million keep-alive connections and paces requests
 across them. connections-1m and connections-1m-tls grow theirs a step at a time
-instead, up to a million (gcannon >= 0.11.0: --ramp-step with --rate), until a
-step's connections fail; the summary is then the last step that passed, and
-says how many connections it held. gcannon does the load itself in one process,
-~3.3 KiB a connection. What this wrapper adds is what gcannon cannot know about
-the server or the host:
+instead, up to a million (gcannon >= 0.11.0: --ramp-p99 with --rate), until a
+step's connections fail or its p99 goes over the threshold; the summary is then
+the last step that passed, and says how many connections it held. gcannon does
+the load itself in one process, ~3.3 KiB a connection. What this wrapper adds is
+what gcannon cannot know about the server or the host:
 
   - a listener on every address. The fleet is spread over 127.0.0.1-.160
     (.32 for the million over TLS; one source address holds ~64.5K
@@ -68,8 +68,8 @@ CLOSES_ITSELF = (0, 8, 3)
 # server past its handshake timeout, which closed them mid-handshake: a fleet
 # that never finished connecting.
 MIN_VERSION_TLS = (0, 8, 4)
-# The step ramp with --rate, and without a latency threshold; a step fails when the
-# server closes connections; each step's window marked on stderr (gcannon#36).
+# The step ramp (--ramp-p99) with --rate; a step fails when the server closes
+# connections; each step's window marked on stderr (gcannon#36).
 MIN_VERSION_RAMP = (0, 11, 0)
 
 
@@ -212,7 +212,7 @@ def _error(args, msg: str) -> dict:
 def run(args, prefix: list[str], gargs: list[str]) -> dict:
     ver = _version(prefix)
     tls = bool(gargs) and gargs[0].startswith("https://")
-    ramp = "--ramp-step" in gargs
+    ramp = "--ramp-p99" in gargs
     need = MIN_VERSION_RAMP if ramp else MIN_VERSION_TLS if tls else MIN_VERSION
     if ver is None or ver < need:
         # prefix[-1] is the image or the binary: which gcannon was asked

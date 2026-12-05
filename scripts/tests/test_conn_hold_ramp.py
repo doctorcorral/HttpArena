@@ -42,7 +42,7 @@ FAKE = textwrap.dedent('''\
         "version": os.environ["FAKE_VERSION"], "connections": 51024, "elapsed_sec": 10.0,
         "status": {"2xx": 127560}, "latency_us": {"avg": 300, "p50": 250, "p90": 400, "p99": 900, "p999": 2000},
         "errors": {"connect": 0}, "reconnects": 0,
-        "ramp": {"p99_max_us": 0, "max_connections": 51024, "stopped": "dropped", "steps": steps}}))
+        "ramp": {"p99_max_us": 100000, "max_connections": 51024, "stopped": "dropped", "steps": steps}}))
     ''')
 
 
@@ -58,7 +58,7 @@ class ConnHoldRampTests(unittest.TestCase):
             gargs = ["http://127.0.0.1:8080/baseline11?a=1&b=2", "-c", "1000000", "-t", "64", "-d", "10s",
                      "--rate", "250000", "--json"]
             if ramp:
-                gargs[7:7] = ["--ramp", "1024", "--ramp-step", "+50000"]
+                gargs[7:7] = ["--ramp", "1024", "--ramp-step", "+50000", "--ramp-p99", "100ms"]
             out = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/conn_hold.py"), "--profile", "connections-1m",
                  "--conns", "1000000", "--rate", "250000", "--port", "8080", "--cpu-stat", str(cg / "cpu.stat"),
