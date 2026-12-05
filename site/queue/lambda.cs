@@ -1,30 +1,35 @@
 // HttpArena's benchmark queue. Every run asked for on a pull request - a benchmark, the
-// compliance suites, the resilience suite - waits here for the one bench host, in an order that
-// puts flagship and emerging entries first and makes whoever used the bench host a lot lately
-// wait a little longer. The page shows the queue live, with when each run should start.
+// compliance suites, the resilience suite - waits here for the one bench host. Requests queue the
+// moment they are posted; the order puts flagship and emerging entries first and makes whoever
+// asked for many benchmarks lately wait longer for the next (compliance and resilience requests,
+// and whitelisted users, have no such limit). The page shows the queue live, with when each run
+// should start; maintainers holding the key cancel, move, pin and waive runs on it.
 //
 // HttpArena's workflows keep it (the repository's scripts/bench_queue.py):
-//   pr-commands.yml    registers a request, and once a maintainer approved it on GitHub, queues it
+//   pr-commands.yml    queues a request, signed by GitHub over everything the run will do
 //   queue.yml          every few minutes, and when a run ends: reports what the bench host did,
-//                      then claims the next job and starts benchmark-pr.yml for it
+//                      cancels what a maintainer cancelled, then claims the next job and starts
+//                      benchmark-pr.yml for it once its signature checks out
 //
-//   GET  api/queue                       the snapshot: running, the queue with ETAs, awaiting approval, recent
+//   GET  api/queue                       the snapshot: running, the queue with ETAs, recent, fair share
 //   GET  api/jobs/{id}                   one job, as the snapshot has it
 //   GET  events                          text/event-stream: the snapshot, again whenever it changes
 //
-//   POST api/ops/jobs                    register a request                  \
-//   POST api/ops/jobs/{id}/approve       queue it: commit, entries, signature |
-//   POST api/ops/jobs/{id}/reject        it was not approved                  |
-//   POST api/ops/jobs/{id}/cancel        take it out before it runs           |
-//   POST api/ops/jobs/{id}/bump          run it next                          |  X-Queue-Key:
-//   POST api/ops/claim                   the next job to start, if the host is free   |  QUEUE_KEY
-//   POST api/ops/jobs/{id}/dispatched    the run that was started for it      |
-//   POST api/ops/jobs/{id}/requeue       the run never got going: back in line |
-//   POST api/ops/jobs/{id}/start         it is on the bench host              |
-//   POST api/ops/jobs/{id}/finish        how it ended, and what its tests took |
-//   GET  api/ops/current                 what the queue thinks is on the host |
-//   POST api/ops/runner                  whether the bench host is paused     |
-//   POST api/ops/timings                 timings learned outside a job        /
+//   POST api/ops/jobs                    queue a request                                \
+//   POST api/ops/jobs/{id}/cancel        take it out; on the bench host, cancel its run  |
+//   POST api/ops/jobs/{id}/move          { direction: up | down }, one place             |
+//   POST api/ops/jobs/{id}/pin           { on }: to the front, or back to its place      |
+//   POST api/ops/jobs/{id}/waive         { on }: without its fair-share wait             |
+//   GET  api/ops/whitelist               users with no fair-share limit                  |  X-Queue-Key:
+//   PUT  api/ops/whitelist               { logins: [...] }                               |  QUEUE_KEY
+//   POST api/ops/claim                   the next job to start, if the host is free      |
+//   POST api/ops/jobs/{id}/dispatched    the run that was started for it                 |
+//   POST api/ops/jobs/{id}/requeue       the run never got going: back in line           |
+//   POST api/ops/jobs/{id}/start         it is on the bench host                         |
+//   POST api/ops/jobs/{id}/finish        how it ended, and what its tests took           |
+//   GET  api/ops/current                 what the queue thinks is on the host            |
+//   POST api/ops/runner                  whether the bench host is paused                |
+//   POST api/ops/timings                 timings learned outside a job                   /
 //
 // The files: Queue.cs keeps the jobs and answers the routes, Planner.cs decides the order and the
 // ETAs, Estimates.cs how long a job takes, Store.cs maps the tables of resources/migrations/,
@@ -51,10 +56,12 @@ var key = ApiKeyAuthentication.Create()
 
 var ops = Inline.Create()
                 .Post("jobs", (Registration body) => queue.RegisterAsync(body))
-                .Post("jobs/:id/approve", (string id, Approval body) => queue.ApproveAsync(id, body))
-                .Post("jobs/:id/reject", (string id, Reason body) => queue.RejectAsync(id, body))
                 .Post("jobs/:id/cancel", (string id, Reason body) => queue.CancelAsync(id, body))
-                .Post("jobs/:id/bump", (string id) => queue.BumpAsync(id))
+                .Post("jobs/:id/move", (string id, Move body) => queue.MoveAsync(id, body))
+                .Post("jobs/:id/pin", (string id, Toggle body) => queue.PinAsync(id, body))
+                .Post("jobs/:id/waive", (string id, Toggle body) => queue.WaiveAsync(id, body))
+                .Get("whitelist", () => queue.GetWhitelistAsync())
+                .Put("whitelist", (Whitelist body) => queue.SetWhitelistAsync(body))
                 .Post("jobs/:id/dispatched", (string id, Dispatch body) => queue.DispatchedAsync(id, body))
                 .Post("jobs/:id/requeue", (string id, Reason body) => queue.RequeueAsync(id, body))
                 .Post("jobs/:id/start", (string id, Start body) => queue.StartAsync(id, body))

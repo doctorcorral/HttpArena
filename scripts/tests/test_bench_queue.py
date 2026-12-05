@@ -26,7 +26,7 @@ def claimed(job="abc234", signature=None, **changes):
 
 
 class SignatureTests(unittest.TestCase):
-    def test_a_job_signed_at_approval_verifies(self):
+    def test_a_job_signed_when_queued_verifies(self):
         self.assertTrue(q.verified("k", claimed()))
 
     def test_every_field_is_covered(self):
@@ -67,6 +67,8 @@ class ResolveTests(unittest.TestCase):
         self.meta(self.pr, "allowed", type="engine", tests=["connections-5m"])
         (self.pr / "scripts" / "lib").mkdir(parents=True)
         (self.pr / "scripts" / "lib" / "profiles.sh").write_text(
+            'declare -A PROFILES=(\n    [baseline]="1|0|0-31,64-95|4096|"\n    [json-tls]="1|0|0-31,64-95|4096,16384|json-tls"\n'
+            '    [async]="1|0|$DB_SERVER_CPUS|32000|async"\n    [connections-5m]="1|0|0-31|5000000|connections-5m"\n)\n'
             "PROFILE_ORDER=(\n    baseline json-tls\n    # a comment\n    async\n    connections-5m\n)\n")
         (self.pr / "scripts" / "connections-5m-allowlist.json").write_text(json.dumps({"frameworks": ["allowed"]}))
 
@@ -78,8 +80,24 @@ class ResolveTests(unittest.TestCase):
         (tree / "frameworks" / name).mkdir(parents=True, exist_ok=True)
         (tree / "frameworks" / name / "meta.json").write_text(json.dumps(fields))
 
-    def resolve(self, framework, profile=""):
-        return q.resolve(dict(SPEC, framework=framework, profile=profile), self.pr, self.main)
+    def resolve(self, framework, profile="", **spec):
+        return q.resolve(dict(SPEC, framework=framework, profile=profile, **spec), self.pr,
+                         lambda name: q.read_json(self.main / "frameworks" / name / "meta.json", self.main))
+
+    def pace(self, test, run, runs=3):
+        (self.pr / "scripts" / "lib" / "common.sh").write_text(
+            f'DURATION="${{DURATION:-5s}}"\nRUNS="${{RUNS:-{runs}}}"\n'
+            f'COOLDOWN_TEST="${{COOLDOWN_TEST:-{test}}}"\nCOOLDOWN_RUN="${{COOLDOWN_RUN:-{run}}}"\n')
+
+    def test_no_cooldown_where_the_commit_has_none(self):
+        self.assertEqual(self.resolve("paozhu")[0]["cooldown"], 0)
+
+    def test_the_cooldown_is_what_benchmark_sh_at_that_commit_will_wait(self):
+        self.pace(30, 15)
+        # baseline (1 connection count) + json-tls (2): 3 tests of 3 runs -> 3 x 2 x 15 s, and 2 x 30 s between them
+        self.assertEqual(self.resolve("paozhu")[0]["cooldown"], 3 * 2 * 15 + 2 * 30)
+        self.assertEqual(self.resolve("paozhu", "baseline")[0]["cooldown"], 2 * 15)
+        self.assertEqual(self.resolve("paozhu", spec_only=True)[0]["cooldown"], 0)
 
     def test_every_test_the_entry_subscribes_to_that_benchmark_sh_knows(self):
         [unit] = self.resolve("paozhu")
@@ -117,6 +135,7 @@ LOG = """\
 2026-12-03T18:11:35.2000000Z === wastnet / connections-1m / 1000000c (tool=zrk) ===
 2026-12-03T18:16:00.2000000Z === Best: 249996 req/s (CPU: 1015.3%, Mem: 11.6GiB) ===
 2026-12-03T18:16:01.2000000Z === wastnet / json-comp / 4096c (tool=gcannon) ===
+2026-12-03T18:16:06.2000000Z [info] cooling down 15s (between runs)
 2026-12-03T18:16:31.2000000Z === wastnet / json-comp / 16384c (tool=gcannon) ===
 2026-12-03T18:17:01.2000000Z ##[endgroup]
 2026-12-03T18:17:01.3000000Z ##[group]spec wastnet
@@ -131,10 +150,10 @@ class ParseLogTests(unittest.TestCase):
         got = {(s["framework"], s["kind"], s["profile"]): s["seconds"] for s in q.parse_log(LOG, total=420)}
         self.assertEqual(got[("wastnet", "build", "")], 9.0)
         self.assertEqual(got[("wastnet", "profile", "connections-1m")], 266.0)
-        self.assertEqual(got[("wastnet", "profile", "json-comp")], 60.0)        # both connection counts
+        self.assertEqual(got[("wastnet", "profile", "json-comp")], 45.0)        # both connection counts, less the cool-down
         self.assertEqual(got[("wastnet", "spec", "")], 60.0)
         self.assertEqual(got[("other", "build", "")], 10.0)                     # no banner: all build
-        self.assertEqual(got[("", "job", "")], round(420 - 335.0 - 60.0 - 10.0, 1))
+        self.assertEqual(got[("", "job", "")], round(420 - 320.0 - 60.0 - 10.0, 1))
 
     def test_the_workflow_script_echoed_into_the_log_is_not_a_banner(self):
         self.assertFalse(any(s["profile"] == "(.+)" for s in q.parse_log(LOG)))

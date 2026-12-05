@@ -37,7 +37,7 @@ on:
         required: false
         default: ''
       sha:
-        description: 'The commit to measure: the head the maintainer approved. Empty: the pull request head as it is now'
+        description: 'The commit to measure: the head when the run was asked for. Empty: the pull request head as it is now'
         required: false
         default: ''
 
@@ -67,17 +67,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # No `runner` environment here: a maintainer approved the job when it was queued
-  # (pr-commands.yml), and the queue (queue.yml) starts this only for jobs whose approval
-  # signature checks out. Started by hand, it takes the word of whoever has write access.
+  # No `runner` environment, so no approval: requests are queued as they are posted
+  # (pr-commands.yml), and the queue (queue.yml) starts this only for jobs whose signature,
+  # made when they were queued, checks out. Started by hand, it needs write access.
   benchmark:
     if: vars.RUNNER_LOCAL != 'true'
     runs-on: self-hosted
     # /benchmark-test over a popular profile legitimately runs for many hours.
     timeout-minutes: 2880
     steps:
-      # The approved commit when the queue started this: code pushed after the approval is
-      # not what was approved, so it waits for a request of its own.
+      # The commit that was the head when the run was asked for, when the queue started
+      # this: code pushed after the request waits for a request of its own.
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha != '' && inputs.sha || format('refs/pull/{0}/head', inputs.pr) }}

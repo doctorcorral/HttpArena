@@ -1,6 +1,11 @@
 // The queue, live: the server sends the whole snapshot on `events` when the page opens, whenever
 // a job moves and once a minute; this draws it. Between snapshots the clock runs here - the
 // countdown every second, the "in 2 h" texts every half minute - against the server's time.
+//
+// With the queue key (the key button) maintainers get controls on every run: move it up or down,
+// pin it to the front, take away its fair-share wait, cancel it; and the whitelist of users with
+// no limit. The key stays in this tab (sessionStorage) unless "remember" puts it in localStorage,
+// and goes nowhere but this queue's own api/ops/.
 
 const REPO = 'https://github.com/http-arena/HttpArena';
 const $ = (id) => document.getElementById(id);
@@ -8,6 +13,8 @@ const $ = (id) => document.getElementById(id);
 let snap = null;
 let skew = 0;           // server clock minus this one, in ms
 let query = '';
+let key = null;         // the queue key, once it opened api/ops/
+let armed = null;       // { id, until }: a cancel clicked once, waiting for the second click
 
 const now = () => Date.now() + skew;
 
@@ -50,7 +57,7 @@ function lcdTime(seconds) {
   return h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
 }
 
-const hours = (h) => (h >= 10 ? Math.round(h) : Math.round(h * 10) / 10) + ' h';
+const hours = (h) => (Math.abs(h) >= 10 ? Math.round(h) : Math.round(h * 10) / 10) + ' h';
 
 const safeUrl = (u) => (typeof u === 'string' && u.startsWith('https://github.com/') ? u : '');
 
@@ -65,7 +72,7 @@ const prLink = (j) => `<a href="${REPO}/pull/${j.pr}"><span class="pr">#${j.pr}<
 function entries(j, max = 6) {
   if (j.framework === 'all' && !j.entries.length) return '<span class="chip">every subscribed entry</span>';
   const list = j.entries.slice(0, max).map((e) =>
-    `<span class="chip t-${esc(e.type || 'none')}" title="${esc(e.type || 'type known once approved')}"><i class="led"></i>${esc(e.name)}</span>`).join('');
+    `<span class="chip t-${esc(e.type || 'none')}" title="${esc(e.type || 'type unknown')}"><i class="led"></i>${esc(e.name)}</span>`).join('');
   const more = j.entries.length > max ? `<span class="more">+${j.entries.length - max} more</span>` : '';
   return list + more;
 }
@@ -74,7 +81,7 @@ function what(j) {
   if (j.specOnly) return 'compliance suites';
   if (j.resilienceOnly) return 'resilience suite';
   const tests = j.profile ? j.profile.split(',').join(', ') : 'every test';
-  const n = j.tests ? ` · ${j.tests} test run${j.tests === 1 ? '' : 's'}` : '';
+  const n = j.tests ? ` · ${j.tests} test${j.tests === 1 ? '' : 's'}` : '';
   return tests + n;
 }
 
@@ -87,28 +94,33 @@ function flags(j) {
 
 function badges(j) {
   const out = [];
-  if (j.bumped) out.push('<span class="chip c-bump">moved to the front</span>');
+  if (j.bumped) out.push('<span class="chip c-bump">pinned to the front</span>');
+  if (j.offsetHours < 0) out.push('<span class="chip c-bump">moved up</span>');
+  if (j.offsetHours > 0) out.push('<span class="chip c-bump">moved down</span>');
   if (j.creditHours > 0) out.push(`<span class="chip c-tier" title="Every entry is flagship or emerging">priority +${hours(j.creditHours)}</span>`);
-  if (j.penaltyHours > 0.05) out.push(`<span class="chip c-share" title="Recent use of the bench host">fair share −${hours(j.penaltyHours)}</span>`);
-  if (j.maintainer) out.push('<span class="chip c-maint">maintainer</span>');
+  if (j.penaltyHours > 0.05) out.push(`<span class="chip c-share" title="Recent benchmark runs of ${esc(j.requester)}">fair share −${hours(j.penaltyHours)}</span>`);
+  if (j.waived) out.push('<span class="chip c-maint" title="A maintainer took away its fair-share wait">no wait</span>');
+  else if (j.unlimited) out.push(`<span class="chip c-maint" title="${j.specOnly || j.resilienceOnly ? 'Compliance and resilience runs have no limit' : 'On the whitelist'}">no limit</span>`);
   return out.join('');
 }
 
 function why(j) {
-  if (j.bumped) return 'A maintainer moved this run to the front of the queue.';
-  const approved = time(j.approvedAt);
-  const parts = [`Approved ${clock(approved)} (${rel(approved)}).`];
-  if (j.creditHours > 0) parts.push(`Every entry it runs is flagship or emerging, so it is placed as if approved ${hours(j.creditHours)} earlier.`);
-  if (j.maintainer) parts.push(`${esc(j.requester)} is a maintainer, so their runs are not charged.`);
+  if (j.bumped) return 'A maintainer pinned this run to the front of the queue.';
+  const asked = time(j.requestedAt);
+  const parts = [`Asked for ${clock(asked)} (${rel(asked)}).`];
+  if (j.creditHours > 0) parts.push(`Every entry it runs is flagship or emerging, so it is placed as if asked for ${hours(j.creditHours)} earlier.`);
+  if (j.specOnly || j.resilienceOnly) parts.push('Compliance and resilience runs have no fair-share limit.');
+  else if (j.unlimited) parts.push(`${esc(j.requester)} is on the whitelist, so nothing is added for fair share.`);
+  else if (j.waived) parts.push('A maintainer took away its fair-share wait.');
   else if (j.penaltyHours > 0.05) {
     const bits = [];
-    if (j.usageHours > 0.05) bits.push(`${hours(j.usageHours)} of the bench host ${esc(j.requester)} used lately, as it counts now`);
-    if (j.aheadHours > 0.05) bits.push(`${hours(j.aheadHours)} of their own runs ahead of it in this queue`);
+    if (j.usageHours > 0.05) bits.push(`${hours(j.usageHours)} of the bench host ${esc(j.requester)}'s benchmarks used lately, as it counts now`);
+    if (j.aheadHours > 0.05) bits.push(`${hours(j.aheadHours)} of their own benchmarks ahead of it in this queue`);
     parts.push(`It is placed ${hours(j.penaltyHours)} later for ${bits.join(' and ')}.`);
-  } else parts.push(`${esc(j.requester)} has not used the bench host lately, so nothing is added.`);
-  const effective = approved + (j.penaltyHours - j.creditHours) * 3600e3;
-  parts.push(`Its place is therefore ${clock(effective)}; the runs above it are placed earlier.`);
-  if (!j.estimated) parts.push('The estimate is a rough guess until the entries are resolved.');
+  } else parts.push(`${esc(j.requester)}'s benchmarks have not used the bench host lately, so nothing is added.`);
+  if (j.offsetHours) parts.push(`A maintainer moved it ${j.offsetHours < 0 ? 'up' : 'down'}${Math.abs(j.offsetHours) >= 0.05 ? ` by ${hours(Math.abs(j.offsetHours))}` : ''}.`);
+  if (j.key) parts.push(`Its place is therefore ${clock(time(j.key))}; the runs above it are placed earlier.`);
+  if (!j.estimated) parts.push('The estimate is a rough guess: its entries could not be resolved.');
   return parts.join(' ');
 }
 
@@ -120,12 +132,148 @@ function matches(j) {
     .some((s) => (s || '').toLowerCase().includes(q));
 }
 
+// ── maintainer controls ───────────────────────────────────────────────────────
+
+const isArmed = (id) => armed !== null && armed.id === id && Date.now() < armed.until;
+
+const cancelButton = (id, label, title) => isArmed(id)
+  ? button(id, 'cancel', 'Sure? Click again', title, ' danger armed')
+  : button(id, 'cancel', label, title, ' danger');
+
+const button = (id, act, label, title, extra = '') =>
+  `<button class="ctl-btn${extra}" type="button" data-id="${esc(id)}" data-act="${act}" title="${esc(title)}">${label}</button>`;
+
+function controls(j, first, last) {
+  if (!key) return '';
+  const out = [];
+  if (!j.bumped) {
+    out.push(button(j.id, 'up', '▲', 'Move up one place', first || snap.queue[j.position - 2]?.bumped ? ' off' : ''));
+    out.push(button(j.id, 'down', '▼', 'Move down one place', last ? ' off' : ''));
+  }
+  out.push(button(j.id, 'pin', j.bumped ? 'Unpin' : 'Run next', j.bumped ? 'Back to its own place' : 'Pin it to the front of the queue'));
+  if (!j.unlimited) out.push(button(j.id, 'waive', j.waived ? 'Restore wait' : 'No wait', j.waived ? 'Put its fair-share wait back' : 'Take away its fair-share wait'));
+  out.push(cancelButton(j.id, 'Cancel', 'Take it off the queue'));
+  return `<div class="ctl">${out.join('')}</div>`;
+}
+
+async function ops(method, path, body) {
+  const response = await fetch(`api/ops/${path}`, {
+    method,
+    headers: { 'X-Queue-Key': key, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  if (response.status === 401 || response.status === 403) {
+    lock('That key no longer opens the queue.');
+    throw new Error('locked');
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    let message = text;
+    try { message = JSON.parse(text).message || text; } catch { /* plain text */ }
+    throw new Error(message || `HTTP ${response.status}`);
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+function toast(message) {
+  const t = $('toast');
+  t.textContent = message;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+document.addEventListener('click', async (event) => {
+  const b = event.target.closest('[data-act]');
+  if (!b || !key || b.classList.contains('off')) return;
+  const id = b.dataset.id;
+  const job = [...snap.queue, ...snap.active].find((j) => j.id === id);
+  if (!job) return;
+
+  // cancelling takes a second click within a few seconds, so a stray one does no harm; the
+  // armed state lives here, not in the button, since a redraw replaces the button
+  if (b.dataset.act === 'cancel' && !isArmed(id)) {
+    armed = { id, until: Date.now() + 5000 };
+    draw();
+    setTimeout(() => { if (armed && armed.id === id) { armed = null; draw(); } }, 5000);
+    return;
+  }
+  armed = null;
+
+  b.disabled = true;
+  try {
+    switch (b.dataset.act) {
+      case 'up': case 'down': await ops('POST', `jobs/${id}/move`, { direction: b.dataset.act }); break;
+      case 'pin': await ops('POST', `jobs/${id}/pin`, { on: !job.bumped }); break;
+      case 'waive': await ops('POST', `jobs/${id}/waive`, { on: !job.waived }); break;
+      case 'cancel': await ops('POST', `jobs/${id}/cancel`, { note: 'Cancelled by a maintainer.' }); break;
+    }
+    // the new order arrives on the stream, like everybody else's
+  } catch (e) {
+    if (e.message !== 'locked') toast(e.message);
+  } finally {
+    b.disabled = false;
+  }
+});
+
+function lock(message = '') {
+  key = null;
+  try { sessionStorage.removeItem('queue-key'); localStorage.removeItem('queue-key'); } catch { /* private mode */ }
+  $('unlock').hidden = false;
+  $('unlocked').hidden = true;
+  $('unlock-msg').textContent = message;
+  $('key').classList.remove('on');
+  draw();
+}
+
+async function unlock(candidate, remember) {
+  const r = await fetch('api/ops/whitelist', { headers: { 'X-Queue-Key': candidate } });
+  if (!r.ok) return false;
+  key = candidate;
+  try { (remember ? localStorage : sessionStorage).setItem('queue-key', candidate); } catch { /* private mode */ }
+  $('wl-input').value = ((await r.json()).logins || []).join(', ');
+  $('unlock').hidden = true;
+  $('unlocked').hidden = false;
+  $('unlock-msg').textContent = '';
+  $('key').classList.add('on');
+  draw();
+  return true;
+}
+
+$('key').addEventListener('click', () => {
+  const panel = $('admin');
+  panel.hidden = !panel.hidden;
+  $('key').setAttribute('aria-expanded', String(!panel.hidden));
+  if (!panel.hidden && !key) $('key-input').focus();
+});
+
+$('unlock').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const ok = await unlock($('key-input').value.trim(), $('key-remember').checked);
+  $('key-input').value = '';
+  if (!ok) $('unlock-msg').textContent = 'That key does not open the queue.';
+});
+
+$('lock').addEventListener('click', () => lock());
+
+$('wl').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const logins = $('wl-input').value.split(/[\s,]+/).map((s) => s.replace(/^@/, '')).filter(Boolean);
+  try {
+    const saved = await ops('PUT', 'whitelist', { logins });
+    $('wl-input').value = saved.logins.join(', ');
+    $('wl-msg').textContent = 'Saved.';
+  } catch (e) {
+    if (e.message !== 'locked') $('wl-msg').textContent = e.message;
+  }
+  setTimeout(() => { $('wl-msg').textContent = ''; }, 4000);
+});
+
 // ── drawing ───────────────────────────────────────────────────────────────────
 
 function drawStatus() {
   const r = snap.runner;
-  const led = $('runner-led');
-  led.className = 'led ' + ({ running: 'g blink', starting: 'b blink', idle: 'g', paused: 'a' }[r.state] || '');
+  $('runner-led').className = 'led ' + ({ running: 'g blink', starting: 'b blink', idle: 'g', paused: 'a' }[r.state] || '');
   $('runner-state').textContent = { running: 'Running', starting: 'Starting', idle: 'Idle', paused: 'Paused' }[r.state] || r.state;
   $('runner-sub').textContent = r.state === 'paused' ? 'maintainers are using it'
     : r.lastSeen ? `checked ${rel(time(r.lastSeen))}` : 'not checked in yet';
@@ -133,14 +281,13 @@ function drawStatus() {
   const t = snap.totals;
   $('lcd-queued').textContent = String(t.queued);
   $('queued-sub').textContent = t.queued ? `≈ ${dur(t.queuedSeconds)} of runs` : 'nothing waiting';
-  const busy = Math.min(100, Math.round((t.busySecondsDay / 86400) * 100));
-  $('lcd-busy').textContent = String(busy);
+  $('lcd-busy').textContent = String(Math.min(100, Math.round((t.busySecondsDay / 86400) * 100)));
   $('busy-sub').textContent = `${t.finishedDay} run${t.finishedDay === 1 ? '' : 's'} finished`;
 }
 
 function drawNow() {
-  const body = $('now-body'), bay = $('now');
-  bay.classList.toggle('paused', snap.runner.paused);
+  const body = $('now-body');
+  $('now').classList.toggle('paused', snap.runner.paused);
   const a = snap.active[0];
 
   if (!a) {
@@ -148,22 +295,25 @@ function drawNow() {
       ? '<p class="empty"><b>Paused.</b> Maintainers are running benchmarks on the bench host by hand, so the queue holds until they are done. The times below assume it resumes now.</p>'
       : snap.queue.length
         ? '<p class="empty"><b>Free.</b> The next run is being started.</p>'
-        : '<p class="empty"><b>Free.</b> Nothing is waiting: a run starts within minutes of being approved.</p>';
+        : '<p class="empty"><b>Free.</b> Nothing is waiting: a run starts within minutes of being asked for.</p>';
     return;
   }
 
   const started = a.state === 'running' && a.startedAt;
   const run = safeUrl(a.runUrl);
+  const cancel = !key ? ''
+    : a.cancelRequested ? '<span class="chip c-share">cancelling: the run stops within minutes</span>'
+    : cancelButton(a.id, 'Cancel run', 'Cancel its run on GitHub');
   body.innerHTML = `
     <div class="run">
       ${who(a.requester)}
       <div class="title">${prLink(a)}</div>
       <div class="side" id="now-side"></div>
       <div class="meta">${entries(a, 10)}</div>
-      <div class="meta" style="grid-column:2/4">${flags(a)}<span>${esc(what(a))}</span>${a.sha ? `<span>commit <code>${esc(a.sha)}</code></span>` : ''}</div>
+      <div class="meta wide">${flags(a)}<span>${esc(what(a))}</span>${a.sha ? `<span>commit <code>${esc(a.sha)}</code></span>` : ''}</div>
       <div class="progress${started ? '' : ' wait'}" id="now-bar"><i></i></div>
       <div class="line" id="now-line"></div>
-      <div class="line">${run ? `<a href="${esc(run)}">Run log on GitHub</a>` : ''}${safeUrl(a.commentUrl) ? `<a href="${esc(a.commentUrl)}">The request</a>` : ''}</div>
+      <div class="line">${run ? `<a href="${esc(run)}">Run log on GitHub</a>` : ''}${safeUrl(a.commentUrl) ? `<a href="${esc(a.commentUrl)}">The request</a>` : ''}${cancel ? `<span class="ctl">${cancel}</span>` : ''}</div>
     </div>`;
   tickNow();
 }
@@ -202,7 +352,7 @@ function tickNow() {
     line.innerHTML = `<span>started ${clock(started)}</span><span>${dur(elapsed)} of ≈ ${dur(a.estimateSeconds)}</span>` +
       (over ? `<span class="off">over its estimate by ${dur(elapsed - a.estimateSeconds)}</span>` : `<span>ends ≈ ${clock(end)}</span>`);
   }
-  if (side) side.innerHTML = `approved ${rel(time(a.approvedAt))}`;
+  if (side) side.innerHTML = `asked for ${rel(time(a.requestedAt))}`;
 }
 
 function drawQueue() {
@@ -237,37 +387,7 @@ function drawQueue() {
       </div>
       <div class="right"><span class="dur" title="Estimated length">≈ ${dur(j.estimateSeconds)}</span>${badges(j)}</div>
       <details class="why"${open.has(`job-${j.id}`) ? ' open' : ''}><summary>Why here?</summary><p>${why(j)}</p></details>
-    </li>`;
-  }).join('');
-}
-
-function drawPending() {
-  const list = $('pending-list');
-  const shown = snap.pending.filter(matches);
-  $('pending-sum').textContent = snap.pending.length ? `${snap.pending.length}` : '';
-
-  if (!snap.pending.length) {
-    list.innerHTML = '<li class="empty">No request is waiting for approval.</li>';
-    return;
-  }
-  if (!shown.length) {
-    list.innerHTML = '<li class="empty">No request waiting for approval matches.</li>';
-    return;
-  }
-
-  list.innerHTML = shown.map((j) => {
-    const approve = safeUrl(j.requestUrl);
-    return `
-    <li class="job${query ? ' hit' : ''}" id="job-${esc(j.id)}">
-      <div class="main">
-        <div class="title">${prLink(j)}</div>
-        <div class="meta">${who(j.requester)}${entries(j)}${flags(j)}<span>${esc(what(j))}</span></div>
-      </div>
-      <div class="right">
-        <span class="dur" title="Rough length">≈ ${dur(j.estimateSeconds)}</span>
-        <span class="more">asked ${rel(time(j.requestedAt))}</span>
-        ${approve ? `<a class="more" href="${esc(approve)}" title="Maintainers approve it on GitHub">review on GitHub</a>` : ''}
-      </div>
+      ${controls(j, j.position === 1, j.position === snap.queue.length)}
     </li>`;
   }).join('');
 }
@@ -276,12 +396,12 @@ function drawShare() {
   const list = $('share-list');
   const rows = snap.usage;
   if (!rows.length) {
-    list.innerHTML = '<li class="empty">Nobody has used the bench host in the last 7 days.</li>';
+    list.innerHTML = '<li class="empty">No benchmark has used the bench host in the last 7 days.</li>';
     return;
   }
   const top = Math.max(...rows.map((u) => u.decayedHours), 0.1);
   list.innerHTML = rows.map((u) => `
-    <li title="${u.runs} run${u.runs === 1 ? '' : 's'}, ${hours(u.hours)} in 7 days; counts ${hours(u.decayedHours)} now">
+    <li title="${u.runs} benchmark${u.runs === 1 ? '' : 's'}, ${hours(u.hours)} in 7 days; counts ${hours(u.decayedHours)} now">
       ${who(u.login)}
       <span class="bar"><i style="width:${Math.max(2, (u.decayedHours / top) * 100)}%"></i></span>
       <span class="h">${hours(u.decayedHours)}</span>
@@ -293,11 +413,14 @@ function drawRules() {
   document.querySelectorAll('[data-rule="credit"]').forEach((e) => { e.textContent = `${r.creditHours} hours`; });
   document.querySelectorAll('[data-rule="penalty"]').forEach((e) => { e.textContent = r.penaltyPerHour === 1 ? '1 hour' : `${r.penaltyPerHour} hours`; });
   document.querySelectorAll('[data-rule="half"]').forEach((e) => { e.textContent = r.halfLifeHours % 24 === 0 ? `${r.halfLifeHours / 24} days` : `${r.halfLifeHours} hours`; });
+  document.querySelectorAll('[data-rule="whitelist"]').forEach((e) => {
+    e.innerHTML = r.whitelist.length ? r.whitelist.map((l) => `<b>${esc(l)}</b>`).join(', ') : 'nobody else';
+  });
 }
 
 const RESULT = {
   done: ['g', 'Done'], failed: ['r', 'Failed'], cancelled: ['', 'Cancelled'],
-  rejected: ['', 'Not approved'], superseded: ['', 'Replaced']
+  rejected: ['r', 'Refused'], superseded: ['', 'Replaced']
 };
 
 function drawRecent() {
@@ -319,7 +442,7 @@ function drawRecent() {
       <td>${prLink(j)}<span class="sub">${j.entries.slice(0, 4).map((e) => esc(e.name)).join(', ')}${j.entries.length > 4 ? ` +${j.entries.length - 4}` : ''} · ${esc(what(j))}</span></td>
       <td>${who(j.requester)}</td>
       <td class="n">${took != null ? dur(took, true) : '—'}</td>
-      <td class="n">${took != null ? `<span class="${Math.abs(off) <= 0.15 ? 'on-est' : 'off'}" title="Estimated ${dur(j.estimateSeconds)}">${off >= 0 ? '+' : '−'}${Math.round(Math.abs(off) * 100)}%</span>` : '—'}</td>
+      <td class="n">${off != null ? `<span class="${Math.abs(off) <= 0.15 ? 'on-est' : 'off'}" title="Estimated ${dur(j.estimateSeconds)}">${off >= 0 ? '+' : '−'}${Math.round(Math.abs(off) * 100)}%</span>` : '—'}</td>
       <td title="${esc(fullFmt.format(new Date(time(j.finishedAt))))}">${clock(time(j.finishedAt))}</td>
       <td>${run ? `<a href="${esc(run)}">log</a>` : req ? `<a href="${esc(req)}">request</a>` : ''}</td>
     </tr>`;
@@ -331,11 +454,10 @@ function draw() {
   drawStatus();
   drawNow();
   drawQueue();
-  drawPending();
   drawShare();
   drawRules();
   drawRecent();
-  const hits = query ? [...snap.queue, ...snap.pending, ...snap.recent, ...snap.active].filter(matches).length : null;
+  const hits = query ? [...snap.queue, ...snap.recent, ...snap.active].filter(matches).length : null;
   $('find-note').textContent = query ? `${hits} match${hits === 1 ? '' : 'es'}` : '';
 }
 
@@ -388,3 +510,8 @@ stream.addEventListener('error', status);
 
 setInterval(tickNow, 1000);
 setInterval(draw, 30000);
+
+// a key kept from before opens the controls again, if it still does
+let kept = null;
+try { kept = sessionStorage.getItem('queue-key') || localStorage.getItem('queue-key'); } catch { /* private mode */ }
+if (kept) unlock(kept, localStorage.getItem('queue-key') === kept).then((ok) => { if (!ok) lock(); });

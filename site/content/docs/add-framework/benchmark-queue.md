@@ -1,7 +1,7 @@
 ---
 title: Benchmark Queue
 seo_title: "HttpArena Benchmark Queue: when your pull request's run starts"
-description: "How a benchmark, compliance or resilience run asked for on a pull request is approved, queued and ordered on HttpArena's single bench host, and where to see when it will start."
+description: "How a benchmark, compliance or resilience run asked for on a pull request is queued and ordered on HttpArena's single bench host, and where to see when it will start."
 weight: 6
 ---
 
@@ -17,39 +17,35 @@ Comment on your pull request:
 |---|---|
 | `/benchmark -f <entry> [-t <test>,...] [--save]` | the entry's tests, or the ones named |
 | `/benchmark-multiple -f <entry>,<entry>` | several entries in one run |
-| `/benchmark-test -t <test>` | every entry subscribed to a test (maintainers) |
+| `/benchmark-test -t <test>` | every entry subscribed to a test |
 | `/spec -f <entry> [--save]` | the compliance suites the entry lists in `spec` |
 | `/resilience -f <entry> [--save]` | the [resilience suite](/docs/test-profiles/resilience/), for entries that opt in |
 
-The request shows on the queue's page straight away, waiting for approval.
-
-## Approval
-
-A maintainer approves every request on GitHub before it joins the queue, because a run executes
-the pull request's code on the bench host. The commit that was the pull request's head at the
-approval is the commit measured: pushing again after the approval does not change the run, so ask
-again for the new code. A new request for the same run replaces the older one that has not started.
-
-Once approved, the request gets a comment with its place in the queue and its estimated start.
-Nothing else needs approving: the next run starts by itself when the bench host is free.
+The run joins the queue straight away, and the pull request gets a comment with its place and its
+estimated start. The pull request's head at that moment is the commit measured: to measure a newer
+commit, ask again. A new request for the same run replaces the older one that has not started.
 
 ## The order
 
-The queue is ordered by approval time, adjusted two ways:
+The queue is ordered by when each run was asked for, adjusted two ways:
 
 - **Priority:** a run whose entries are all `flagship` or `emerging` ([meta.json](../meta-json/)
-  `type`, as on main) is placed as if it were approved **4 hours** earlier.
-- **Fair share:** each hour of the bench host the requester used lately places it **1 hour**
-  later. A run's hours count fully when it ends and halve every two days; nothing older than a week
-  counts. The requester's own runs already ahead in the queue count too, so two requests from one
-  person let somebody else's run in between.
+  `type`, as on main) is placed as if it were asked for **4 hours** earlier.
+- **Fair share, for benchmarks:** each hour of the bench host your benchmark runs used lately
+  places your next one **1 hour** later. A run's hours count fully when it ends and halve every
+  two days; nothing older than a week counts. Your benchmarks already waiting in the queue count
+  too, so the more you ask for, the longer the next one waits, and other people's runs go in
+  between.
 
-Maintainers are not charged for the runs they start, and can move a run to the front. The page's
-*Why here?* under each run shows its numbers.
+Compliance (`/spec`) and resilience (`/resilience`) requests have no fair-share limit, and neither
+do the maintainers on the queue's whitelist. Maintainers can also move a run up or down, run it
+next, take away its fair-share wait, or cancel it. The page's *Why here?* under each run shows its
+numbers.
 
 ## Estimates
 
 A run's length is the sum of what each of its tests took for that entry on its recent runs, learned
-from the runs' logs, or across all entries for a test the entry never ran. A run that goes over its
-estimate pushes everything behind it. While maintainers use the bench host by hand, the queue holds
-and the page says so; requests still queue.
+from the runs' logs (or across all entries, for a test the entry never ran), plus the CPU
+cool-downs between tests and runs. A run that goes over its estimate pushes everything behind it.
+While maintainers use the bench host by hand, the queue holds and the page says so; requests still
+queue.

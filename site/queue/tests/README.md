@@ -5,18 +5,19 @@
 | Behaviour | Request | Expected |
 |---|---|---|
 | The page | `GET ./` | 200, HTML with the title "Benchmark queue – HttpArena" |
-| The snapshot | `GET api/queue` | 200, `{ now, runner: { state, paused }, active, queue, pending, recent, usage, rules, totals }` |
+| The snapshot | `GET api/queue` | 200, `{ now, runner: { state, paused }, active, queue, recent, usage, rules: { whitelist, ... }, totals }` |
 | The stream | `GET events` | 200, `text/event-stream`, first a message whose data is the snapshot |
 | The key | any `api/ops/` route without `X-Queue-Key` / with a wrong one | 401 / 403 |
-| Register | `POST api/ops/jobs` with a registration | 200 `{ id }`; the job is in `pending` |
-| Approve | `POST api/ops/jobs/{id}/approve` with sha, units, signature | 200 with its position and ETA; it is in `queue` |
-| Same run approved again | a second registration of the same run, approved | the older one is `superseded` |
-| Order | a flagship job approved after an experimental one, both waiting | the flagship one is placed first (4 h credit) |
+| Queue | `POST api/ops/jobs` with id, commit, units and signature | 200 with its position and ETA; it is in `queue` at once |
+| Same run asked again | a second request for the same run | the older one is `superseded` |
+| Order | a flagship request after an experimental one | the flagship one is placed first (4 h credit) |
+| Fair share | a second benchmark by somebody who just ran one | a fair-share wait; none for `spec`/`resilience`, none for the whitelist |
+| Whitelist | `PUT api/ops/whitelist { logins }` | saved, sorted; names only |
+| Move, pin, waive | `POST .../move { direction }`, `.../pin { on }`, `.../waive { on }` | one place up or down; first; no wait |
+| Cancel | `POST .../cancel` on a waiting job / one on the bench host | gone / `cancelRequested` until queue.yml cancels its run |
 | Claim | `POST api/ops/claim` | the first job of the queue, with its signature; `busy` while one is dispatched or running; `paused` while paused; `empty` |
 | Start, finish | `POST .../start`, `.../finish` with timings | running, then done/failed/cancelled; the timings change later estimates |
 | Requeue | `POST .../requeue` on a dispatched job | back in `queue` |
-| Reject, cancel | on a pending or queued job | it leaves the queue for `recent` |
-| Bump | `POST .../bump` on a queued job | it is placed first |
 
 ## Against any address: read only
 

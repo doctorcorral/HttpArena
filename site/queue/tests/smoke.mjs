@@ -20,8 +20,8 @@ for (const [path, type] of [['app.js', 'javascript'], ['app.css', 'css'], ['og.p
 const q = await fetch(at('api/queue'), { signal: timed(10000) });
 const snap = q.status === 200 ? await q.json() : null;
 check(snap && ['running', 'starting', 'idle', 'paused'].includes(snap.runner.state), 'api/queue has the runner state');
-check(snap && ['active', 'queue', 'pending', 'recent', 'usage'].every((k) => Array.isArray(snap[k])), 'api/queue has every list');
-check(snap && snap.rules.creditHours > 0 && snap.rules.creditTypes.includes('flagship'), 'api/queue says its rules');
+check(snap && ['active', 'queue', 'recent', 'usage'].every((k) => Array.isArray(snap[k])), 'api/queue has every list');
+check(snap && snap.rules.creditHours > 0 && snap.rules.creditTypes.includes('flagship') && Array.isArray(snap.rules.whitelist), 'api/queue says its rules and its whitelist');
 check(snap && snap.queue.every((j, i) => j.position === i + 1 && j.etaStart), 'every queued job has its position and ETA');
 
 for (const [key, status] of [[null, 401], ['not-the-key', 403]]) {

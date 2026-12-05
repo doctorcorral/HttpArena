@@ -1,18 +1,21 @@
 // The order of the queue, and when each job is expected to start and end.
 //
-// A job's place is the time it was approved, moved:
+// A job's place is the time it was asked for, moved:
 //   - earlier by CreditHours when every entry it runs is flagship or emerging;
-//   - later by PenaltyPerHour for every hour of the bench host its requester used lately -
-//     a run's hours halve every HalfLifeHours, and nothing older than WindowDays counts -
-//     and for the hours of their own jobs already placed ahead of it in this queue.
-// Maintainers (an association of OWNER, MEMBER or COLLABORATOR on the comment) are neither
-// charged nor delayed. A job a maintainer bumped goes first, the earliest bump first.
+//   - for a benchmark request (not a compliance or resilience one, and not from a whitelisted
+//     requester): later by PenaltyPerHour for every hour of the bench host its requester's
+//     benchmark runs used lately - a run's hours halve every HalfLifeHours, and nothing older
+//     than WindowDays counts - and for the hours of their own benchmarks already placed ahead of
+//     it in this queue. So the more somebody asks, the longer their next run waits;
+//   - by whatever a maintainer moved it (OffsetHours), and without the fair-share part when a
+//     maintainer waived it.
+// A job a maintainer pinned to the front goes first, the earliest pin first.
 //
 // The queue is placed one job at a time: the job with the earliest effective time goes next,
-// its estimate moves the clock on, and its requester's hours grow by it - so of two requests
-// by one person, the second goes behind somebody else's request between them. Nobody waits
-// forever: a job's effective time never moves later once its requester stops asking, and every
-// new request is placed at its own approval time or after it, less the credit.
+// its estimate moves the clock on, and its requester's hours grow by it - so of two benchmark
+// requests by one person, the second goes behind somebody else's request between them. Nobody
+// waits forever: a job's effective time never moves later once its requester stops asking, and
+// every new request is placed at its own time or after it, less the credit.
 
 public static class Planner
 {
@@ -26,11 +29,15 @@ public static class Planner
 
     public const double PenaltyPerHour = 1.0;
 
-    public static readonly string[] Exempt = ["OWNER", "MEMBER", "COLLABORATOR"];
+    /// <summary>Requests that are never charged or delayed for fair share.</summary>
+    public static readonly string[] FreeCommands = ["spec", "resilience"];
 
-    public static Rules Rules => new(CreditHours, CreditTypes, HalfLifeHours, WindowDays, PenaltyPerHour, Exempt);
+    public static Rules Describe(ISet<string> whitelist)
+        => new(CreditHours, CreditTypes, HalfLifeHours, WindowDays, PenaltyPerHour, FreeCommands, [.. whitelist.Order(StringComparer.OrdinalIgnoreCase)]);
 
-    public static bool Maintainer(Job job) => Exempt.Contains(job.Association);
+    /// <summary>Whether fair share applies: a benchmark request by somebody not on the whitelist.</summary>
+    public static bool Charged(Job job, ISet<string> whitelist)
+        => !FreeCommands.Contains(job.Command) && !whitelist.Contains(job.Requester);
 
     /// <summary>The credit is for jobs that run nothing but flagship and emerging entries.</summary>
     public static bool Credited(List<Unit> units) => units.Count > 0 && units.All(u => CreditTypes.Contains(u.Type));
@@ -40,14 +47,16 @@ public static class Planner
     public sealed record Active(Job Job, List<Unit> Units, double Estimate, bool Estimated, DateTime EtaEnd);
 
     public sealed record Placement(Job Job, List<Unit> Units, double Estimate, bool Estimated, int Position,
-                                   DateTime EtaStart, DateTime EtaEnd, double Credit, double Used, double Ahead, double Penalty);
+                                   DateTime EtaStart, DateTime EtaEnd, DateTime Key, double Credit, double Used,
+                                   double Ahead, double Penalty);
 
     public sealed record Plan(List<Active> Running, List<Placement> Queue, Dictionary<string, Usage> Usage);
 
     /// <param name="jobs">every job not finished yet, and those finished in the last WindowDays</param>
-    public static Plan Make(IReadOnlyList<Job> jobs, Estimator estimator, DateTime now)
+    /// <param name="whitelist">requesters never charged, case ignored</param>
+    public static Plan Make(IReadOnlyList<Job> jobs, Estimator estimator, DateTime now, ISet<string> whitelist)
     {
-        var usage = Used(jobs, now);
+        var usage = Used(jobs, now, whitelist);
 
         // the bench host is busy until the jobs on it end; one over its estimate ends any minute
         var clock = now;
@@ -81,24 +90,22 @@ public static class Planner
         while (waiting.Count > 0)
         {
             var best = -1;
-            (int Bumped, DateTime When, DateTime Approved, string Id) bestKey = default;
+            (int Pinned, DateTime When, DateTime Asked, string Id) bestKey = default;
             (double Credit, double Used, double Ahead, double Penalty) bestWhy = default;
 
             for (var i = 0; i < waiting.Count; i++)
             {
                 var (job, units, _) = waiting[i];
 
-                var maintainer = Maintainer(job);
+                var charged = Charged(job, whitelist);
                 var credit = Credited(units) ? CreditHours : 0;
-                var used = maintainer ? 0 : usage.GetValueOrDefault(job.Requester)?.Decayed ?? 0;
-                var mine = maintainer ? 0 : ahead.GetValueOrDefault(job.Requester);
-                var penalty = PenaltyPerHour * (used + mine);
-
-                var approved = job.ApprovedAt ?? job.RequestedAt;
+                var used = charged ? usage.GetValueOrDefault(job.Requester)?.Decayed ?? 0 : 0;
+                var mine = charged ? ahead.GetValueOrDefault(job.Requester) : 0;
+                var penalty = charged && !job.Waived ? PenaltyPerHour * (used + mine) : 0;
 
                 var key = job.BumpedAt != null
-                        ? (0, job.BumpedAt.Value, approved, job.Id)
-                        : (1, approved.AddHours(penalty - credit), approved, job.Id);
+                        ? (0, job.BumpedAt.Value, job.RequestedAt, job.Id)
+                        : (1, job.RequestedAt.AddHours(penalty - credit + job.OffsetHours), job.RequestedAt, job.Id);
 
                 if (best < 0 || Before(key, bestKey))
                 {
@@ -115,9 +122,9 @@ public static class Planner
             clock = clock.AddSeconds(pick.Estimate.Seconds);
 
             queue.Add(new Placement(pick.Job, pick.Units, pick.Estimate.Seconds, pick.Estimate.Estimated, queue.Count + 1,
-                                    etaStart, clock, bestWhy.Credit, bestWhy.Used, bestWhy.Ahead, bestWhy.Penalty));
+                                    etaStart, clock, bestKey.When, bestWhy.Credit, bestWhy.Used, bestWhy.Ahead, bestWhy.Penalty));
 
-            if (!Maintainer(pick.Job))
+            if (Charged(pick.Job, whitelist))
             {
                 ahead[pick.Job.Requester] = ahead.GetValueOrDefault(pick.Job.Requester) + pick.Estimate.Seconds / 3600;
             }
@@ -126,14 +133,14 @@ public static class Planner
         return new Plan(running, queue, usage);
     }
 
-    /// <summary>The bench host hours each requester used in the window, and the same decayed.</summary>
-    private static Dictionary<string, Usage> Used(IReadOnlyList<Job> jobs, DateTime now)
+    /// <summary>The bench host hours each requester's charged runs used in the window, and the same decayed.</summary>
+    private static Dictionary<string, Usage> Used(IReadOnlyList<Job> jobs, DateTime now, ISet<string> whitelist)
     {
         var usage = new Dictionary<string, Usage>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var job in jobs)
         {
-            if (Maintainer(job) || job.StartedAt == null)
+            if (!Charged(job, whitelist) || job.StartedAt == null)
             {
                 continue;
             }
@@ -169,12 +176,12 @@ public static class Planner
         return usage;
     }
 
-    private static bool Before((int Bumped, DateTime When, DateTime Approved, string Id) a,
-                               (int Bumped, DateTime When, DateTime Approved, string Id) b)
+    private static bool Before((int Pinned, DateTime When, DateTime Asked, string Id) a,
+                               (int Pinned, DateTime When, DateTime Asked, string Id) b)
     {
-        if (a.Bumped != b.Bumped) return a.Bumped < b.Bumped;
+        if (a.Pinned != b.Pinned) return a.Pinned < b.Pinned;
         if (a.When != b.When) return a.When < b.When;
-        if (a.Approved != b.Approved) return a.Approved < b.Approved;
+        if (a.Asked != b.Asked) return a.Asked < b.Asked;
 
         return string.CompareOrdinal(a.Id, b.Id) < 0;
     }

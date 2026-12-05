@@ -67,6 +67,15 @@ public sealed class Job
     public string RunUrl { get; set; } = "";
 
     public string Conclusion { get; set; } = "";
+
+    /// <summary>Hours a maintainer moved it by: negative is earlier.</summary>
+    public double OffsetHours { get; set; }
+
+    /// <summary>A maintainer let it off its fair-share wait.</summary>
+    public bool Waived { get; set; }
+
+    /// <summary>A maintainer cancelled it while it was on the bench host; queue.yml cancels the run.</summary>
+    public bool CancelRequested { get; set; }
 }
 
 /// <summary>What one test (or a build, a run's own overhead) took, blended over the runs seen.</summary>
@@ -126,6 +135,9 @@ public sealed class QueueContext(DbConnection connection) : DbContext
         job.Property(j => j.BumpedAt).HasColumnName("bumped_at").HasConversion(utc);
         job.Property(j => j.RunId).HasColumnName("run_id");
         job.Property(j => j.RunUrl).HasColumnName("run_url");
+        job.Property(j => j.OffsetHours).HasColumnName("offset_hours");
+        job.Property(j => j.Waived).HasConversion(flag);
+        job.Property(j => j.CancelRequested).HasColumnName("cancel_requested").HasConversion(flag);
 
         var timing = model.Entity<Timing>().ToTable("timings");
 

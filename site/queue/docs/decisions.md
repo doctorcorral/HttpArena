@@ -9,20 +9,22 @@ change to the protocol is reviewed in one pull request. A version of the lambda 
 
 ## The lambda holds the order; GitHub holds what runs
 
-The bench host runs pull requests' code, so what a job runs must not be up to this lambda. When a
-maintainer approves a request on GitHub (the `runner` environment, as before), the approving job
-pins the pull request's head commit and signs the job - pull request, commit, entries, tests,
-flags - with `QUEUE_SIGNING_KEY`, a GitHub secret this lambda never sees. The lambda stores the
-signature with the job and hands it back on `claim`; the queue workflow checks it before it starts
-`benchmark-pr.yml`, and refuses (marks rejected) anything that does not verify. Whoever holds
-`QUEUE_KEY` can reorder, hold or empty the queue, but cannot make the bench host run something
-nobody approved. Because the commit is pinned at approval, code pushed after the approval is not
-what runs.
+There is no approval: a request is queued the moment it is commented (pr-commands.yml). The
+bench host still runs only what a PR comment asked for. The workflow pins the pull request's head
+at that moment and signs the job - id, pull request, commit, entries, tests, flags - with
+`QUEUE_SIGNING_KEY`, a GitHub secret this lambda never sees. The lambda stores the signature and
+hands it back on `claim`; the queue workflow checks it before it starts `benchmark-pr.yml`, and
+refuses (marks rejected) anything that does not verify. Whoever holds `QUEUE_KEY` - the workflows,
+and maintainers on the page - can reorder, pin, waive, hold or empty the queue, but cannot start a
+run no comment asked for. The id is made by the workflow, since the signature covers it; the
+lambda refuses an id it has. Code pushed after a request is not what that request runs.
+
+Without approval, anybody who can comment on a pull request gets its code run on the bench host.
+That was the owner's choice (2026-12-05); the signature only keeps the lambda out of it.
 
 ## The workflows push; the lambda never calls out
 
-The lambda needs no connectivity and no GitHub token: `pr-commands.yml` registers and approves
-jobs, and `queue.yml` (every ten minutes, and at the end of every run) reports what GitHub says about
+The lambda needs no connectivity and no GitHub token: `pr-commands.yml` queues jobs, and `queue.yml` (every five minutes, when a request is queued, and at the end of every run) reports what GitHub says about
 the job on the bench host, then claims the next one. Everything under `api/ops/` sits behind the
 `X-Queue-Key` header (Keys.cs), compared in constant time, read per request so a new key needs no
 deploy.
@@ -34,20 +36,38 @@ sees and changes the state in one step: it hands out a job only when none is dis
 and the bench host is not paused, and never the same job twice. The database is the platform's
 SQLite, one writer anyway; the semaphore makes the rule hold without relying on that.
 
+## Maintainers' controls
+
+The same key as the workflows' (`QUEUE_KEY`): a maintainer can do nothing the workflows cannot,
+and none of it starts a run. The page keeps the key in the tab (sessionStorage), or on the device
+when asked to (localStorage), and sends it only to this lambda's `api/ops/`.
+
+- **Move** shifts a job's effective time to halfway between the two it goes between
+  (`offset_hours`). The order is recomputed later, so a move holds as long as nothing else
+  changes much; it never passes a pinned job.
+- **Run next** pins it (`bumped_at`); unpinning puts it back where the rules place it.
+- **No wait** waives its fair-share wait (`waived`).
+- **Cancel** takes a waiting job out at once. A job on the bench host gets `cancel_requested`;
+  queue.yml cancels its run on GitHub at its next tick, and the run's end finishes the job.
+
 ## The order is computed, never stored
 
-Nothing about positions is kept: Planner.cs derives the order and the ETAs from the jobs and the
-learned timings each time a snapshot is made, so a rule change applies to everything already
-waiting. Its rules, as constants in Planner.cs:
+Nothing about positions is kept but what maintainers set: Planner.cs derives the order and the
+ETAs from the jobs and the learned timings each time a snapshot is made, so a rule change applies
+to everything already waiting. Its rules, as constants in Planner.cs:
 
-- effective time = approval time − 4 h (every entry flagship or emerging) + 1 h per hour of the
-  bench host the requester used lately, plus their own runs already placed ahead in this queue;
-- usage counts runs that ended in the last 7 days, each run's hours halved every 48 h;
-- requests from OWNER, MEMBER or COLLABORATOR are neither charged nor delayed;
-- a bumped job goes first, earliest bump first.
+- effective time = request time − 4 h (every entry flagship or emerging) + the fair-share wait +
+  a maintainer's offset;
+- the fair-share wait applies to benchmark requests only (not `spec` or `resilience`) and not to
+  users on the whitelist: 1 h per hour of the bench host the requester's benchmarks used lately,
+  each run's hours halved every 48 h, nothing older than 7 days, plus their own benchmarks
+  already placed ahead in this queue; a maintainer can waive it per job;
+- a pinned job goes first, earliest pin first.
 
-Ties break on approval time, then id, so the order is stable. A job's effective time never moves
+Ties break on request time, then id, so the order is stable. A job's effective time never moves
 later once its requester stops asking, so nobody waits forever.
+
+The whitelist is a setting (`whitelist`, comma separated), MDA2AV when unset, edited on the page.
 
 ## Estimates are learned from the logs
 
@@ -56,7 +76,12 @@ later once its requester stops asking, so nobody waits forever.
 build, each test, the compliance suites and the resilience suite. Queue.cs blends each sample into
 `{entry}|{test}` (weight 0.5: an entry's last runs matter most) and `*|{test}` (0.2). Estimates.cs
 uses the entry's own number, else the all-entries one, else built-in defaults - the medians of ~95
-runs from December 2026. A pending job, not yet resolved into entries and tests, gets a rough guess.
+runs from December 2026. A job whose entries could not be resolved gets a rough guess.
+
+The CPU cool-downs benchmark.sh takes between tests and runs are not learned: the parser leaves
+out every `[info] cooling down <N>s` it finds, and each unit carries the cool-down its commit will
+take (`cooldown`, from that commit's `COOLDOWN_TEST`, `COOLDOWN_RUN` and `RUNS`, and the connection
+counts of its tests). So the numbers stay right for branches with and without them.
 
 ## Times as ISO 8601 text, flags as 0 and 1
 
@@ -83,6 +108,5 @@ of its own; with one it becomes plain text.
 
 ## What was left out
 
-- Requests cannot be cancelled from the page: there are no accounts. A maintainer cancels with
-  `POST api/ops/jobs/{id}/cancel`, or cancels the run on GitHub once it started.
+- Requesters cannot cancel their own runs from the page: there are no accounts, only the key.
 - Runs started by hand outside the queue are not tracked.

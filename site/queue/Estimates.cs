@@ -9,6 +9,10 @@
 // suites, "@resilience" the resilience suite, "@job" a run's own steps around them (checkout,
 // comparison, the results comment) and "@settle" the pause benchmark-pr.yml takes between
 // two entries.
+//
+// The learned times leave out the CPU cool-downs benchmark.sh takes between tests and runs
+// (scripts/bench_queue.py drops them from the logs); each unit says how long its own will be,
+// as the commit it runs has them, and that is added here.
 
 public sealed class Estimator(IReadOnlyDictionary<string, double> learned)
 {
@@ -75,7 +79,7 @@ public sealed class Estimator(IReadOnlyDictionary<string, double> learned)
             }
             else
             {
-                total += Of(unit.Framework, "@build");
+                total += Of(unit.Framework, "@build") + Math.Max(0, unit.Cooldown);
 
                 foreach (var profile in unit.Profiles)
                 {

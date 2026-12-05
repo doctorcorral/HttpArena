@@ -29,16 +29,35 @@
   </nav>
   <div class="top-end">
     <span class="live" id="live" role="status"><i class="led"></i><span>Connecting</span></span>
+    <button class="icon-btn" id="key" title="Maintainer controls" aria-label="Maintainer controls" aria-expanded="false" aria-controls="admin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m10.85 12.15 8.65-8.65M18 5l2 2M15 8l2 2"/></svg></button>
     <button class="icon-btn" id="theme" title="Toggle theme" aria-label="Toggle light / dark theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/></svg></button>
   </div>
 </header>
+
+<section class="admin" id="admin" aria-label="Maintainer controls" hidden>
+  <form class="admin-row" id="unlock">
+    <label class="field">Queue key <input id="key-input" type="password" autocomplete="off" spellcheck="false" required></label>
+    <label class="check"><input id="key-remember" type="checkbox"> Remember on this device</label>
+    <button class="btn" type="submit">Unlock</button>
+    <span class="admin-msg" id="unlock-msg" role="status"></span>
+  </form>
+  <div class="admin-row" id="unlocked" hidden>
+    <span class="tag"><i class="led g"></i>Maintainer controls on</span>
+    <form class="admin-row" id="wl">
+      <label class="field">No limit for <input id="wl-input" type="text" placeholder="MDA2AV, …" autocomplete="off" spellcheck="false"></label>
+      <button class="btn" type="submit">Save</button>
+      <span class="admin-msg" id="wl-msg" role="status"></span>
+    </form>
+    <button class="btn ghost" type="button" id="lock">Lock</button>
+  </div>
+</section>
 
 <main class="wrap">
   <section class="placard phead">
     <i class="screw" aria-hidden="true"></i><i class="screw" aria-hidden="true"></i><i class="screw" aria-hidden="true"></i><i class="screw" aria-hidden="true"></i>
     <div class="cat">Bench host · live</div>
     <h1>Benchmark queue</h1>
-    <p>Every benchmark, compliance and resilience run asked for on a pull request waits here for HttpArena's one bench host.
+    <p>Every benchmark, compliance and resilience run asked for on a pull request joins this queue the moment it is posted, and waits here for HttpArena's one bench host.
       This page shows what is running, the order of everything behind it, and when each run is estimated to start; it updates by itself.
       <a href="#rules">How the order is decided</a>.</p>
   </section>
@@ -84,12 +103,6 @@
     <ol class="jobs" id="queue"></ol>
   </section>
 
-  <section class="sect" id="pending">
-    <h2><span>Waiting for approval</span><small id="pending-sum"></small></h2>
-    <p class="hint">A maintainer approves every request on GitHub before it joins the queue, because a run executes the pull request's code on the bench host.</p>
-    <ul class="jobs compact" id="pending-list"></ul>
-  </section>
-
   <div class="cols">
     <section class="sect" id="share">
       <h2><span>Fair share</span><small>bench host hours in the last 7 days</small></h2>
@@ -100,16 +113,17 @@
     <section class="sect" id="rules">
       <h2><span>How the order is decided</span></h2>
       <ol class="rules">
-        <li><b>Approval first.</b> A request joins the queue once a maintainer approves it on GitHub. The commit approved is the commit measured, even if the branch moves on before it runs.</li>
-        <li><b>Then by approval time,</b> earliest first, adjusted two ways:
+        <li><b>Posted, queued.</b> A request joins the queue as soon as it is commented on the pull request. The commit at that moment is the one measured, even if the branch moves on before it runs.</li>
+        <li><b>Then by request time,</b> earliest first, adjusted two ways:
           <ul>
-            <li><span class="chip c-tier">priority</span> A run whose entries are all <b>flagship</b> or <b>emerging</b> is placed as if it were approved <b data-rule="credit">4 hours</b> earlier.</li>
-            <li><span class="chip c-share">fair share</span> Each hour of the bench host its requester used lately places it <b data-rule="penalty">1 hour</b> later, as do the hours of their own runs already ahead of it in the queue. Two requests from one person therefore let somebody else's run in between.</li>
+            <li><span class="chip c-tier">priority</span> A run whose entries are all <b>flagship</b> or <b>emerging</b> is placed as if it were asked for <b data-rule="credit">4 hours</b> earlier.</li>
+            <li><span class="chip c-share">fair share</span> For <b>benchmark</b> requests, each hour of the bench host its requester's benchmarks used lately places it <b data-rule="penalty">1 hour</b> later, as do their own benchmarks already ahead of it in the queue. The more you ask, the longer your next run waits; somebody else's run goes in between.</li>
           </ul>
         </li>
-        <li><b>Maintainers</b> are not charged for the runs they start, and can move a run to the front when it is needed for a release or a fix.</li>
-        <li><b>Times are estimates,</b> the sum of what each test took for that entry on its last runs (or across all entries, for a new one). A run over its estimate pushes everything behind it.</li>
-        <li><b>A new request for the same run</b> replaces the older one still waiting in the queue.</li>
+        <li><b>No limit</b> for compliance and resilience requests, and for <span data-rule="whitelist">MDA2AV</span>.</li>
+        <li><b>Maintainers</b> holding the queue key can move a run up or down, pin it to the front, take away its fair-share wait, or cancel it.</li>
+        <li><b>Times are estimates,</b> the sum of what each test took for that entry on its last runs (or across all entries, for a new one), with the cool-downs between tests and runs. A run over its estimate pushes everything behind it.</li>
+        <li><b>A new request for the same run</b> replaces the older one still waiting.</li>
       </ol>
     </section>
   </div>
@@ -131,6 +145,8 @@
   <span><a href="https://http-arena.com/">HttpArena</a> · <a href="https://github.com/http-arena/HttpArena">GitHub</a> · <a href="api/queue">api/queue</a></span>
   <span><a href="https://genhttp.dev/" rel="nofollow">Made with GenHTTP Lambda</a></span>
 </footer>
+
+<div class="toast" id="toast" role="alert" hidden></div>
 
 <script src="app.js" type="module"></script>
 </body>
