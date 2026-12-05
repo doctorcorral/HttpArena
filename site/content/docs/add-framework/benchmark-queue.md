@@ -23,10 +23,11 @@ Comment on your pull request:
 
 The run joins the queue straight away, and the pull request gets a comment with its place and its
 estimated start. Every run saves its results, no `--save` needed: they are committed to the pull
-request, after `main` is merged into it, and reach the board when it merges. A branch that cannot
-merge `main` has to be rebased first, and a fork has to allow edits from maintainers. The pull
-request's head at that moment is the commit measured: to measure a newer commit, ask again. A new
-request for the same run replaces the older one that has not started.
+request and reach the board when it merges. A run measures the branch merged with `main`, but only
+its results are pushed; a branch that cannot merge `main` automatically has to be rebased first, and
+a fork has to allow edits from maintainers. The pull request's head at that moment is the commit
+measured: to measure a newer commit, ask again. A new request for the same run replaces the older
+one that has not started.
 
 ## The order
 

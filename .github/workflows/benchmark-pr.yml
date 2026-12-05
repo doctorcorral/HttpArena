@@ -139,13 +139,12 @@ jobs:
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           echo "Benchmarking $COUNT framework(s): $LIST"
 
-      # When saving (every queued run saves), merge origin/main into the PR branch first.
-      # The bot commits its results back to the PR head; on an old branch the
-      # site/data/*.json files have drifted vs. main and the bot commit
-      # immediately makes the PR CONFLICTING. Merging main here lands the
-      # bench commit on a base that's already in sync, so the PR stays
-      # MERGEABLE. Skipped for non-save runs since they don't push back.
-      - name: Merge main into PR branch
+      # When saving (every queued run saves), the run measures the pull request merged
+      # with origin/main: main's harness and main's site/data, so the results are made
+      # the way main makes them and on main's numbers. The merge stays in this checkout;
+      # only the results go back to the branch ("Commit saved results"). A branch main
+      # cannot merge into automatically is stopped here, before anything is measured.
+      - name: Merge main into the checkout
         if: inputs.save == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -293,6 +292,14 @@ jobs:
             cp -r /tmp/bench_site_data/* site/data/ 2>/dev/null || true
           fi
 
+      # Only the results go back to the pull request, committed on top of its own head -
+      # not on the merge of main this run measured. Pushing the merge carried main's commits
+      # into the branch, and GITHUB_TOKEN may never push a change to .github/workflows, so
+      # any workflow change on main since the branch was cut refused the whole push, after
+      # the run (the most common "not saved" until now). The branch also collected a merge
+      # per run. The results commit goes on the head this run measured or - when the branch
+      # has moved on since without touching the entries measured (main merged in through
+      # "Update branch", say) - on the new head, so that is no reason to lose a run either.
       - name: Commit saved results
         if: inputs.save == 'true'
         env:
@@ -303,74 +310,113 @@ jobs:
           SPEC_ONLY: ${{ inputs.spec_only }}
           RESILIENCE_ONLY: ${{ inputs.resilience_only }}
           PINNED_SHA: ${{ inputs.sha }}
+          PR: ${{ inputs.pr }}
         run: |
-          PR_DATA=$(gh api "/repos/${{ github.repository }}/pulls/${{ inputs.pr }}" --jq '.head.ref + " " + .head.repo.full_name')
-          PR_BRANCH=$(echo "$PR_DATA" | awk '{print $1}')
-          PR_REPO=$(echo "$PR_DATA" | awk '{print $2}')
+          PR_DATA=$(gh api "/repos/${{ github.repository }}/pulls/$PR" --jq '.head.ref + " " + .head.repo.full_name + " " + .head.sha')
+          PR_BRANCH=$(awk '{print $1}' <<< "$PR_DATA")
+          PR_REPO=$(awk '{print $2}' <<< "$PR_DATA")
+          NOW=$(awk '{print $3}' <<< "$PR_DATA")
+          # the commit this run measured: the one the queue pinned, else the head checked out
+          RAN="$PINNED_SHA"
+          [ -n "$RAN" ] || RAN=$(git rev-parse "refs/remotes/pull/$PR/head" 2>/dev/null || true)
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          # Results are one file per framework (#751), so a run only ever stages
-          # the frameworks it benchmarked — everything lands in a single commit.
-          # The filename is the slugified display_name.
+
+          # The files this run wrote. Results are one file per framework (#751), so a run
+          # only ever touches the frameworks it benchmarked; the filename is the slugified
+          # display_name. Compliance scores (spec.sh) and resilience verdicts (resilience.sh)
+          # are named by directory, so variants sharing a display name own a file each, and
+          # are listed even when gone, so an entry that dropped "spec" or "resilience" drops
+          # its file. current.json is the bench host as this run found it.
+          files=(site/data/current.json)
+          dirs=()
           for fw in $LIST; do
-            find site/static/logs -name "$fw.log" -exec git add -f {} + 2>/dev/null || true
+            dirs+=("frameworks/$fw")
+            while IFS= read -r f; do files+=("$f"); done < <(find site/static/logs -name "$fw.log" 2>/dev/null)
             SLUG=$(python3 -c "import json,re,sys;n=json.load(open('frameworks/%s/meta.json'%sys.argv[1])).get('display_name',sys.argv[1]);print((re.sub(r'[^A-Za-z0-9._-]+','-',n).strip('-') or 'unnamed').lower())" "$fw" 2>/dev/null || echo "")
-            [ -n "$SLUG" ] && git add -f "site/data/results/${SLUG}.json" 2>/dev/null || true
-            # The compliance scores, when this run measured them (scripts/spec.sh).
-            # Named by directory: variants sharing a display name own a file each.
-            # Staged even when gone, so an entry that dropped "spec" drops its scores.
-            git add -f -A "site/data/spec/${fw}.json" 2>/dev/null || true
-            # The resilience verdicts, when this run measured them (resilience.sh).
-            # Named by directory like spec; staged even when gone, so an entry that
-            # dropped "resilience" drops its verdicts.
-            git add -f -A "site/data/resilience/${fw}.json" 2>/dev/null || true
+            [ -n "$SLUG" ] && files+=("site/data/results/${SLUG}.json")
+            files+=("site/data/spec/${fw}.json" "site/data/resilience/${fw}.json")
           done
-          git add -f site/data/frameworks.json site/data/current.json 2>/dev/null || true
-          if git diff --cached --quiet; then
-            echo "No results to commit"
-          else
-            if [ "$SPEC_ONLY" = "true" ]; then
-              if [ "$COUNT" = "1" ]; then
-                MSG="Spec results: $LIST [skip ci]"
-              else
-                MSG="Spec results: $COUNT frameworks [skip ci]"
-              fi
-            elif [ "$RESILIENCE_ONLY" = "true" ]; then
-              if [ "$COUNT" = "1" ]; then
-                MSG="Resilience results: $LIST [skip ci]"
-              else
-                MSG="Resilience results: $COUNT frameworks [skip ci]"
-              fi
-            elif [ "$COUNT" = "1" ]; then
-              MSG="Benchmark results: $LIST $PROFILE [skip ci]"
+
+          BASE="$RAN"
+          if [ -n "$NOW" ] && [ -n "$RAN" ] && [ "$NOW" != "$RAN" ]; then
+            git fetch -q origin "+refs/pull/$PR/head:refs/remotes/pull/$PR/now" 2>/dev/null || true
+            if [ "$(git rev-parse -q --verify "refs/remotes/pull/$PR/now" || true)" = "$NOW" ] && git diff --quiet "$RAN" "$NOW" -- "${dirs[@]}"; then
+              echo "The branch moved to ${NOW:0:9} since ${RAN:0:9} was measured, without touching the entries measured: saving onto it"
+              BASE="$NOW"
             else
-              MSG="Benchmark results: $COUNT frameworks (${PROFILE:-all tests}) [skip ci]"
-            fi
-            git commit -m "$MSG"
-            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${PR_REPO}.git"
-            # A push that does not land loses the results, so it fails the job
-            # and says so on the PR instead of passing with a warning nobody
-            # reads. Most often a commit reached the branch while this run was
-            # measuring (#1783): the numbers are for the commit checked out at
-            # the start, so they are not put on top of the new one either.
-            if ! git push origin HEAD:"${PR_BRANCH}"; then
-              RAN="$PINNED_SHA"
-              [ -n "$RAN" ] || RAN=$(git rev-parse "refs/remotes/pull/${{ inputs.pr }}/head" 2>/dev/null || true)
-              NOW=$(gh api "/repos/${{ github.repository }}/pulls/${{ inputs.pr }}" --jq '.head.sha' 2>/dev/null || true)
-              if [ -n "$RAN" ] && [ -n "$NOW" ] && [ "$RAN" != "$NOW" ]; then
-                WHY="the branch moved to \`${NOW:0:9}\` while this run was measuring \`${RAN:0:9}\`, so the numbers are for code the branch no longer has"
-              elif [ "$PR_REPO" != "${{ github.repository }}" ]; then
-                WHY="the push to \`${PR_REPO}\` was refused, most likely a fork that does not allow edits from maintainers"
-              else
-                WHY="the push to \`${PR_BRANCH}\` was refused"
-              fi
+              WHY="the branch moved to \`${NOW:0:9}\` while \`${RAN:0:9}\` was waiting or being measured, and changed the entries this run measured, so the numbers are for code the branch no longer has"
               echo "::error::Results not saved: ${WHY}"
-              gh pr comment "${{ inputs.pr }}" --repo "${{ github.repository }}" \
-                --body "⚠️ **This run's results were not saved**: ${WHY}. Nothing was committed, and the board keeps the numbers it has. Save them with a new run."
+              gh pr comment "$PR" --repo "${{ github.repository }}" \
+                --body "⚠️ **This run's results were not saved**: ${WHY}. Nothing was committed, and the board keeps the numbers it has. Ask again to measure the new code."
               exit 1
             fi
           fi
+
+          # the commit is made in a worktree of its own, so the steps after this one keep the
+          # tree the run measured
+          SAVE="$RUNNER_TEMP/bench-save"
+          rm -rf "$SAVE"
+          git worktree prune
+          git worktree add -q --detach "$SAVE" "$BASE"
+          trap 'cd "$GITHUB_WORKSPACE" && git worktree remove --force "$SAVE" 2>/dev/null || true' EXIT
+          for f in "${files[@]}"; do
+            if [ -f "$f" ]; then
+              mkdir -p "$SAVE/$(dirname "$f")"
+              cp "$f" "$SAVE/$f"
+            else
+              rm -f "$SAVE/$f"
+            fi
+          done
+          # frameworks.json is every meta.json of the branch, rebuilt as the branch has them,
+          # so the commit carries the pull request's own entries and none of main's
+          python3 -c 'import sys; sys.path.insert(0, "scripts"); import rebuild_site_data as r; from pathlib import Path; r.rebuild_frameworks_json(Path(sys.argv[1]), Path(sys.argv[1]) / "site" / "data")' "$SAVE" > /dev/null
+          files+=(site/data/frameworks.json)
+
+          cd "$SAVE"
+          for f in "${files[@]}"; do git add -f -A -- "$f" 2>/dev/null || true; done
+          if git diff --cached --quiet; then
+            echo "No results to commit"
+            exit 0
+          fi
+          if [ "$SPEC_ONLY" = "true" ]; then
+            if [ "$COUNT" = "1" ]; then
+              MSG="Spec results: $LIST [skip ci]"
+            else
+              MSG="Spec results: $COUNT frameworks [skip ci]"
+            fi
+          elif [ "$RESILIENCE_ONLY" = "true" ]; then
+            if [ "$COUNT" = "1" ]; then
+              MSG="Resilience results: $LIST [skip ci]"
+            else
+              MSG="Resilience results: $COUNT frameworks [skip ci]"
+            fi
+          elif [ "$COUNT" = "1" ]; then
+            MSG="Benchmark results: $LIST $PROFILE [skip ci]"
+          else
+            MSG="Benchmark results: $COUNT frameworks (${PROFILE:-all tests}) [skip ci]"
+          fi
+          git commit -q -m "$MSG"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${PR_REPO}.git"
+          # A push that does not land loses the results, so it fails the job and says so on
+          # the PR instead of passing with a warning nobody reads.
+          if ! out=$(git push origin HEAD:"${PR_BRANCH}" 2>&1); then
+            echo "$out"
+            if grep -q "fetch first\|non-fast-forward" <<< "$out"; then
+              WHY="a commit reached \`${PR_BRANCH}\` while the results were being saved"
+            elif grep -q "Permission to .* denied" <<< "$out"; then
+              WHY="\`${PR_REPO}\` does not allow edits from maintainers: turn on *Allow edits from maintainers* on this pull request"
+            else
+              WHY="the push to \`${PR_REPO}\` was refused"
+            fi
+            echo "::error::Results not saved: ${WHY}"
+            gh pr comment "$PR" --repo "${{ github.repository }}" \
+              --body "⚠️ **This run's results were not saved**: ${WHY}. Nothing was committed, and the board keeps the numbers it has. Save them with a new run."
+            exit 1
+          fi
+          echo "$out"
+          echo "Saved onto ${BASE:0:9}: $MSG"
 
       - name: Post results to PR
         if: always() && inputs.resilience_only != 'true'
