@@ -209,7 +209,7 @@ if has_test "baseline-h2" || has_test "static-h2" || has_test "baseline-h3" || h
 fi
 
 needs_h1tls=false
-if has_test "json" || has_test "json-tls" || has_test "static-tls" || has_test "8gbit" || has_test "connections-1m-tls"; then
+if has_test "json-tls" || has_test "static-tls" || has_test "8gbit" || has_test "connections-1m-tls"; then
     needs_h1tls=true
 fi
 
@@ -1545,10 +1545,11 @@ fi
 
 # ───── JSON Processing (GET /json) ─────
 #
-# The `json` profile was removed, but this check was not: /json/{count} is still
-# the endpoint json-comp compresses, and this is the strict form of the body
-# check - every field diffed against data/dataset.json rather than only against
-# the response's own arithmetic.
+# The old GET `json` profile was removed (`json` is now the POST round trip
+# further down), but this check was not: /json/{count} is still the endpoint
+# json-comp compresses, and this is the strict form of the body check - every
+# field diffed against data/dataset.json rather than only against the
+# response's own arithmetic.
 #
 # Gated on json-comp ALONE, and deliberately not on json-h2c. This block probes
 # plaintext :8080, and an h2c-only entry has no HTTP/1.1 listener there at all -
@@ -1776,7 +1777,7 @@ print(f'{count} {valid} {faithful}')
     fi
 fi
 
-# ───── JSON (POST /json?m=X over HTTP/1.1 + TLS on :8081) ─────
+# ───── JSON (POST /json?m=X over HTTP/1.1) ─────
 #
 # The checks are in scripts/validate-json.py. It makes its own bodies on every
 # run, from the same item generator as the benchmark's (scripts/json_bodies.py),
@@ -1785,10 +1786,8 @@ fi
 
 if has_test "json"; then
     JSONPOST_DOCS="$DOCS_BASE/h1/json/validation"
-    tls_posture_probe "json" "$H1TLS_PORT" "$JSONPOST_DOCS" "http/1.1"
-    tls_quality_probe "json" "$H1TLS_PORT" "$JSONPOST_DOCS"
-    echo "[test] json endpoint (POST /json over TLS)"
-    JSONPOST_OUTPUT=$(python3 "$SCRIPT_DIR/validate-json.py" localhost "$H1TLS_PORT" 2>&1) || true
+    echo "[test] json endpoint (POST /json)"
+    JSONPOST_OUTPUT=$(python3 "$SCRIPT_DIR/validate-json.py" localhost "$PORT" 2>&1) || true
     echo "$JSONPOST_OUTPUT"
     JSONPOST_PASS=$(grep -oP '\d+(?= passed)' <<< "$JSONPOST_OUTPUT" | tail -1 || true)
     JSONPOST_FAIL=$(grep -oP '\d+(?= failed)' <<< "$JSONPOST_OUTPUT" | tail -1 || true)

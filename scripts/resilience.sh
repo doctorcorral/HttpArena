@@ -271,8 +271,7 @@ has_ws() {
  || framework_subscribes_to echo-ws-limited
 }
 has_h1tls() {
-    framework_subscribes_to json-tls || framework_subscribes_to static-tls || framework_subscribes_to 8gbit \
- || framework_subscribes_to json
+    framework_subscribes_to json-tls || framework_subscribes_to static-tls || framework_subscribes_to 8gbit
 }
 # A real TLS listener means :8081 (h1-tls profiles) or :8443 (h2-over-TLS). An
 # h2c-only entry has NO TLS listener, so it must NOT be gated into the TLS attacks

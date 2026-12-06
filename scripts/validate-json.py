@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validation for the json profile: POST /json?m=N over HTTP/1.1 + TLS.
+"""Validation for the json profile: POST /json?m=N over HTTP/1.1.
 
 The server parses the posted {"items": [...]} document, sets
 total = price * quantity * m on every item and sends the document back with
@@ -14,7 +14,7 @@ entry changing with them: any number of items, strings of any length and
 content, every integer up to 2^53, and bodies up to 1 MiB.
 
 Usage: python3 validate-json.py [host] [port]
-  Defaults: localhost 8081. VALIDATE_JSON_SEED=<n> replays a run's bodies.
+  Defaults: localhost 8080. VALIDATE_JSON_SEED=<n> replays a run's bodies.
   Exit code 0 = all passed, 1 = failures
 """
 import http.client
@@ -22,12 +22,11 @@ import importlib.util
 import json
 import os
 import random
-import ssl
 import sys
 from pathlib import Path
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "localhost"
-PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8081
+PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
 
 _spec = importlib.util.spec_from_file_location("json_bodies", Path(__file__).with_name("json_bodies.py"))
 bodies = importlib.util.module_from_spec(_spec)
@@ -57,12 +56,8 @@ def result(label, ok, detail=""):
 
 
 def post(body: bytes, m):
-    """POST /json?m=<m> over a fresh HTTP/1.1 TLS connection: (status, content type, body)."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    ctx.set_alpn_protocols(["http/1.1"])
-    conn = http.client.HTTPSConnection(HOST, PORT, context=ctx, timeout=30)
+    """POST /json?m=<m> over a fresh HTTP/1.1 connection: (status, content type, body)."""
+    conn = http.client.HTTPConnection(HOST, PORT, timeout=30)
     try:
         conn.request("POST", f"/json?m={m}", body=body, headers={"Content-Type": "application/json"})
         response = conn.getresponse()
@@ -173,7 +168,7 @@ def full_item(rng):
 
 
 def checked(label, fn):
-    """Run one check; a connection or TLS error is that check's failure, not the script's."""
+    """Run one check; a connection error is that check's failure, not the script's."""
     try:
         fn()
     except Exception as e:  # noqa: BLE001

@@ -38,7 +38,7 @@ Strings with quotes, backslashes, slashes, tabs, line breaks, control characters
 
 ### Strings are decoded
 
-Every string of one item is sent with letters written as escapes, such as `Arena` for `Arena`. A serializer writes them back as plain letters. A response that still has the escapes was copied from the request, not serialized, and fails.
+Every string of one item is sent with letters written as escapes, such as `\u0041rena` for `Arena`. A serializer writes them back as plain letters. A response that still has the escapes was copied from the request, not serialized, and fails.
 
 ### 64-bit integers
 
@@ -52,18 +52,14 @@ A body of exactly 1,048,576 bytes, about 6,000 items, must be answered in full.
 
 A body cut off halfway must be answered with a `4xx` status, not a `200`.
 
-## TLS checks
-
-The [shared TLS checks](../../json-tls/validation/#tls-checks) run on port 8081: the mounted certificate, TLS 1.3 with an AEAD cipher, ALPN `http/1.1`, and no obsolete protocol or weak cipher accepted.
-
 ## Running locally
 
 ```bash
 ./scripts/validate.sh <framework>
 ```
 
-This runs the checks for every profile listed in the framework's `meta.json`. To run only these checks against a server already listening on 8081:
+This runs the checks for every profile listed in the framework's `meta.json`. To run only these checks against a server already listening on 8080:
 
 ```bash
-python3 scripts/validate-json.py localhost 8081
+python3 scripts/validate-json.py localhost 8080
 ```

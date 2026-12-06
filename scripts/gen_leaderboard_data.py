@@ -105,10 +105,10 @@ CATALOG = [
                                                     [1024],              [1024],          True,True,False),
     ]),
     ("Workload", [
-        # A JSON document posted over TLS, parsed, given a total per item and
+        # A JSON document posted, parsed, given a total per item and
         # sent back: deserialization as well as serialization. Reference-only
         # while entries take it up.
-        ("json",      "JSON",       "POST a JSON document over TLS, parsed, changed and sent back (reference).",
+        ("json",      "JSON",       "POST a JSON document, parsed, changed and sent back (reference).",
                                                     [4096],              [4096],          False,False,False),
         ("json-comp", "JSON Comp", "gzip/brotli content negotiation.",         [4096,16384],        [4096,16384],    True,False,False),
         ("json-tls",  "JSON TLS",        "JSON over HTTP/1.1 + TLS.",                [4096],              [4096],          True,True,True),

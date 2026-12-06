@@ -5,11 +5,11 @@ description: "Endpoint contract, request and response shapes, the limits an entr
 ---
 {{< type-rules standard="Must read the body with the framework's own request binding or its standard JSON library, into the entry's own types or the library's document model, and write the response with the framework's standard JSON serializer. The body is parsed and the response serialized on every request: no caches of parsed bodies or of responses, and no part of the response copied from the request's bytes." tuned="May use any JSON library and framework-specific optimizations. The body must still be parsed into a data structure and the response serialized from it on every request: no caches of parsed bodies or of responses, and no part of the response copied or spliced from the request's bytes." engine="No specific rules." >}}
 
-The client POSTs a JSON document of items over HTTP/1.1 + TLS on port 8081. The server parses it, sets `total = price × quantity × m` on every item, where `m` comes from the query string, and sends the document back with `count`, the number of items.
+The client POSTs a JSON document of items over HTTP/1.1 on port 8080. The server parses it, sets `total = price × quantity × m` on every item, where `m` comes from the query string, and sends the document back with `count`, the number of items.
 
 ## How it works
 
-1. The server listens on **port 8081** with TLS, serving HTTP/1.1 (ALPN `http/1.1`), with the certificate mounted at `/certs/server.crt` and `/certs/server.key`
+1. The server listens on **port 8080**, serving HTTP/1.1
 2. On each `POST /json?m={m}` with `Content-Type: application/json`, the server:
    - parses the body, `{"items": [...]}`
    - sets `total = price × quantity × m` on every item (integer arithmetic, 64-bit)
@@ -79,13 +79,13 @@ The bodies the benchmark sends will change: more items, larger objects, other va
 
 | Parameter | Value |
 |-----------|-------|
-| Endpoint | `POST /json?m={m}` on port 8081, HTTP/1.1 + TLS |
+| Endpoint | `POST /json?m={m}` on port 8080, HTTP/1.1 |
 | Bodies | 8, from 2 KiB to 82 KiB (12 to 499 items), each with its own `m` from 2 to 9, in `requests/json/` |
-| Requests per connection | 25, then the connection closes and a new one, with a new TLS handshake, moves on to the next body |
+| Requests per connection | 25, then the connection closes and a new one moves on to the next body |
 | Connections | 4096 |
 | Warm-up | 1 round of 15 s, not measured |
 | Runs | 3 of 15 s, the best kept |
-| Load generator | gcannon over TLS |
+| Load generator | gcannon |
 
 No two requests carry the same bytes: gcannon writes a random 9-digit `id` into the first item of every request.
 

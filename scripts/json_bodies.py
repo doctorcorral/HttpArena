@@ -105,7 +105,7 @@ def request(size_kib: int, m: int) -> bytes:
     assert body.count(marker) == 1
     template = body.replace(marker, b'"id":' + ID_PLACEHOLDER.encode(), 1)
     head = (f"POST /json?m={m} HTTP/1.1\r\n"
-            "Host: localhost:8081\r\n"
+            "Host: localhost:8080\r\n"
             "Content-Type: application/json\r\n"
             f"Content-Length: {len(body)}\r\n"
             "\r\n").encode()

@@ -488,7 +488,7 @@ func main() {
 	r.GET("/crud/items/:id", crudRead)
 	r.PUT("/crud/items/:id", crudUpdate)
 
-	// json, json-tls and static-tls on 8081, the same router behind TLS. The harness
+	// json-tls and static-tls on 8081, the same router behind TLS. The harness
 	// only mounts /certs for the TLS profiles, so without them it is not opened.
 	const cert, key = "/certs/server.crt", "/certs/server.key"
 	if _, err := os.Stat(cert); err == nil {

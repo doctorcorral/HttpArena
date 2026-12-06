@@ -121,14 +121,14 @@ gcannon_build_args() {
                   -c "$conns" -t "$THREADS" -d "$duration" -p "$pipeline")
             ;;
         json)
-            # POST /json?m=N over TLS on H1TLS_PORT, with every premade body in
-            # requests/json/ (scripts/json_bodies.py writes them). gcannon moves
-            # a connection to the next body each time it reconnects, so with -r
-            # (the profile's 25) every connection walks all of them, one
-            # handshake per 25 requests. Each run is PROFILE_DURATION long.
+            # POST /json?m=N with every premade body in requests/json/
+            # (scripts/json_bodies.py writes them). gcannon moves a connection
+            # to the next body each time it reconnects, so with -r (the
+            # profile's 25) every connection walks all of them. Each run is
+            # PROFILE_DURATION long.
             local bodies
             bodies=$(printf '%s,' "$REQUESTS_DIR"/json/*.raw)
-            args=("https://127.0.0.1:$H1TLS_PORT"
+            args=("http://localhost:$PORT"
                   --raw "${bodies%,}"
                   -c "$conns" -t "$THREADS" -d "$duration" -p "$pipeline" -r "$req_per_conn")
             ;;
