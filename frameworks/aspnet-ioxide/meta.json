@@ -1,0 +1,29 @@
+{
+  "display_name": "aspnet-ioxide",
+  "language": "C#",
+  "type": "experimental",
+  "mode": "standard",
+  "completeness": {
+    "routing": true,
+    "middleware": true,
+    "request": true,
+    "response": true
+  },
+  "engine": "io_uring",
+  "description": "Minimal ASP.NET Core server using .NET 11 with Kestrel and minimal API routing, on the ioxide io_uring transport (ioxide.Kestrel, UseIoxide() with its default options) instead of Kestrel's sockets transport. The same app as aspnet-minimal; only the transport differs. HTTP/1.1 only, over plaintext: HTTP/2, HTTP/3 and the TLS profiles are not enabled.",
+  "repo": "https://github.com/MDA2AV/ioxide",
+  "enabled": true,
+  "spec": ["h1"],
+  "resilience": true,
+  "tests": [
+    "baseline",
+    "pipelined",
+    "limited-conn", "async", "latency-1m", "latency-10k",
+    "connections-5m",
+    "connections-1m",
+    "json-comp",
+    "async-db",
+    "fortunes"
+  ],
+  "maintainers": []
+}
