@@ -106,6 +106,16 @@ dump_stack_logs() {
     done
 }
 
+# A command that fails outside an if, || or && ends the run on the spot under
+# -e, and most probes send openssl's and curl's stderr to /dev/null: the log
+# then stops after a section header with nothing but "exit code 1". Name the
+# line and the command, and show the entry's output while its container is
+# still up (the EXIT trap removes it next). -E carries the trap into the
+# functions the probes run in. Subshells and command substitutions inherit it
+# too but stay quiet: a failure there only sets a status the caller reads.
+set -E
+trap '[ "$BASH_SUBSHELL" -eq 0 ] && { echo ""; echo "FAIL: the run stopped at ${BASH_SOURCE[0]##*/}:$LINENO: $BASH_COMMAND"; dump_logs "$CONTAINER_NAME" "$FRAMEWORK"; }' ERR
+
 # Overall watchdog. 300s was not enough for the entries with the widest
 # profile sets once the TLS probes joined -- humming-bird and the
 # web-framework-* trio were killed mid-run rather than failing anything.
@@ -637,10 +647,10 @@ static_staleness_probe() {
 
 # ───── tls_check (opt-in, validation only) ─────
 #
-# Subscribed by putting "tls" in meta.json "tests". Nothing is measured: this
+# Opted into with "tls_check": true in meta.json. Nothing is measured: this
 # is a hardening bar an entry opts into, and every check needs the entry to
-# have done something deliberate. HTTP/1.1 on :8081 only -- h2 and h3 have
-# their own listeners and are a separate question.
+# have done something deliberate. HTTP/1.1 on its own :9000 listener only --
+# h2 and h3 have their own listeners and are a separate question.
 #
 # Certificates are swapped underneath a running server here, so they are
 # restored on the way out, including when a check fails midway.
@@ -959,10 +969,14 @@ tls_posture_probe() {
         return 0
     fi
 
+    # s_client exits non-zero when no handshake completes, which under -e ended
+    # the whole run here instead of failing this check. It still prints its
+    # session summary then, so a missing certificate is the sign, not empty
+    # output.
     local out
     out=$(timeout 10 openssl s_client -connect "localhost:$port" -servername localhost \
-              ${want_alpn:+-alpn "$want_alpn"} </dev/null 2>/dev/null)
-    if [ -z "$out" ]; then
+              ${want_alpn:+-alpn "$want_alpn"} </dev/null 2>/dev/null) || true
+    if ! grep -q -- "-----BEGIN CERTIFICATE-----" <<< "$out"; then
         fail_with_link "[$label TLS posture]: no TLS handshake completed on port $port" "$docs"
         return 0
     fi
@@ -2030,8 +2044,12 @@ if [ "$TLS_CHECK_OPTIN" = "yes" ]; then
     TLS_CHECK_FAIL_BEFORE=$FAIL
     if [ -z "$TLS_CHECK_CERTS" ]; then
         echo "  SKIP [tls_check] (no certificate directory to rotate)"
-    elif ! timeout 30 bash -c "until (echo > /dev/tcp/localhost/$TLS_CHECK_PORT) 2>/dev/null; do sleep 1; done"; then
-        fail_with_link "[tls_check listener]: nothing accepted a connection on :$TLS_CHECK_PORT. An entry subscribing to \"tls\" has to open a TLS listener there, separate from :8081, so the section can rotate its certificate without disturbing the other profiles" "$TLS_CHECK_DOCS"
+    # A handshake, not a TCP connect: on a published port Docker's proxy
+    # accepts the connection itself and only then finds nothing listening
+    # inside, so a connect succeeds for an entry with no :9000 listener at all.
+    elif ! timeout 30 bash -c "until timeout 5 openssl s_client -connect localhost:$TLS_CHECK_PORT -servername localhost </dev/null >/dev/null 2>&1; do sleep 1; done"; then
+        fail_with_link "[tls_check listener]: no TLS handshake completed on :$TLS_CHECK_PORT within 30s. An entry with \"tls_check\": true has to serve TLS there as well, from the pair mounted at /certs-tls and separate from :8081, so the section can rotate its certificate without disturbing the other profiles" "$TLS_CHECK_DOCS"
+        dump_logs "$CONTAINER_NAME" "$FRAMEWORK"
         TLS_CHECK_RUN=true
         TLS_CHECK_OK=false
     else
