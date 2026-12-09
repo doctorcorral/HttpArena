@@ -1854,6 +1854,19 @@
       }
     ]
   },
+  "muro-http": {
+    "dir": "muro-http",
+    "description": "HTTP/1.1 and HTTP/2 library written in muro: checked books decide request framing, admission, keep-alive, HPACK and HTTP/2 flow control, and a C host owns the sockets and calls one handler per request. The entry is the library's arena example: the handler routes by hand and reads query values from a raw slice. Static files come from the library's own static handler (a cache that follows the directory, with .br and .gz siblings), JSON responses are gzip-compressed with libdeflate, and TLS goes through OpenSSL: HTTP/1.1 on :8081, h2 on :8443, plus cleartext HTTP/1.1 on :8080 and h2c on :8082. One worker process per CPU on every listener (the library's default is one).",
+    "repo": "https://github.com/murolang/muro-http",
+    "type": "experimental",
+    "engine": "muro-http",
+    "mode": "tuned",
+    "completeness": {
+      "routing": false,
+      "middleware": false,
+      "request": false
+    }
+  },
   "naati": {
     "dir": "naati",
     "description": "naati v0.1.4 (Clang PGO + ThinLTO), a drop-in replacement for NGINX written in Goose with native Linux io_uring, pure-Goose TLS 1.3 record framing over libcrypto AEAD, pure-Goose QUIC v1 / HTTP/3 with packed UDP GSO and RFC 8899 DPLPMTUD, and built-in brotli_static and gzip_static. Compiled with a Goose HttpArena handler module (harena.goose) using Goose's stdlib json module (stdlib/json.goose) for /json/{count}, plus /baseline11, /baseline2, /echo, /delay/{ms} (native non-blocking timer), /ws (RFC 6455 WebSocket echo), /spec & /spec/headers, and /benchmark.BenchmarkService/GetSum (unary gRPC with HTTP/2 trailers); /pipeline and /static/* run on naati's native return and static-file fast paths. HTTP/1.1 + h2c + WS on :8080, h1 TLS on :8081, h2c on :8082, h2 + h3 on :8443, and live-reloading TLS on :9000 via ssl_certificate variables and ssl_certificate_cache.",
