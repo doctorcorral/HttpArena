@@ -6,10 +6,30 @@ library written in [muro](https://github.com/murolang/muro). The books
 and HTTP/2 flow control; a C host owns the sockets and calls one handler per
 request.
 
-The handler is the library's `examples/arena/arena.c`, built against muro-http
-at the commit pinned by `MURO_HTTP_REF` in the Dockerfile. The generated C is
-committed in that repository, so the image needs a C compiler and OpenSSL, not
-the muro compiler.
+The endpoint handlers are in `src/` in this folder:
+
+- `src/arena.c` is the handler. It routes every benchmark endpoint
+  (`/baseline11`, `/baseline2`, `/pipeline`, `/echo`, `/spec`,
+  `/spec/headers`, `/json/{count}` and `/static/<name>`) and starts the four
+  listeners and their worker processes.
+- `src/json_arena.c` and `src/json_arena.h` answer `/json` and
+  `/json/{count}?m=`.
+- `src/static_serve.c`, `src/static_http.c`, `src/static_cache.c` and their
+  headers answer `/static/<name>`.
+- `src/LICENSE` is the MIT license of those files.
+
+These files are copied unchanged from muro-http at the commit pinned by
+`MURO_HTTP_REF` in the Dockerfile (`examples/arena/arena.c`,
+`examples/json/json_arena.{c,h}` and the static handler under
+`examples/static/`), apart from a note at the top of each and a `#line 1`
+directive that keeps the compiler's line numbers as in the originals. The
+Dockerfile copies them over the copies in the checkout, so `make c/muro-arena`
+builds them with the library's own rules and flags.
+
+The Dockerfile fetches only the muro-http library at that pinned commit: the
+books, the emitted C in `c/generated` and the C host that owns the sockets.
+The generated C is committed in that repository, so the image needs a C
+compiler and OpenSSL, not the muro compiler.
 
 | Port | Protocol |
 | --- | --- |
@@ -24,12 +44,13 @@ What the entry does:
   mask (`MURO_HTTP_WORKERS` or `--workers` override). The library's default is
   one process, which is why the entry declares `"mode": "tuned"`.
 - `/baseline11`, `/baseline2`, `/pipeline`, `/echo`, `/spec` and `/spec/headers`
-  are matched by hand in the handler, and query values are read from the raw
+  are matched by hand in `src/arena.c`, and query values are read from the raw
   query slice, so the entry declares no routing, no middleware and no request
   helpers in `completeness`.
-- `/json/{count}` is answered by the library's JSON example module and gzipped
+- `/json/{count}` is answered by `src/json_arena.c` and gzipped
   with libdeflate (level 1, bodies of 256 bytes and up).
-- `/static/*` is served by the library's own static handler: files and their
+- `/static/<name>` is served by the static handler in `src/` (`static_serve.c`,
+  `static_http.c`, `static_cache.c`): files and their
   `.br` and `.gz` siblings are cached in the process, the cache follows the
   directory (inotify, with a stat on lookup otherwise), and a replaced file
   changes the next response.
