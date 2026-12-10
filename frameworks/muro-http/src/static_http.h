@@ -1,7 +1,7 @@
 /* static_http.h: interface of the HTTP details of the /static handler
    (static_http.c).
    Copied unchanged from examples/static/static_http.h in murolang/muro-http at
-   commit 6727eec85056d1860becc31d29cd798ec0a04797 (MIT License,
+   commit 68ad3e3bb1e0caa45984c421cd451f1706fd7ced (MIT License,
    Copyright (c) 2026 Murolang; see LICENSE in this folder). It targets
    the C host API of muro-http at that commit. */
 #line 1

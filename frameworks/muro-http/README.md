@@ -35,7 +35,7 @@ compiler and OpenSSL, not the muro compiler.
 | --- | --- |
 | 8080 | HTTP/1.1, gzip on |
 | 8081 | HTTP/1.1 over TLS (ALPN `http/1.1`), gzip off |
-| 8082 | HTTP/2 cleartext with prior knowledge, gzip on |
+| 8082 | HTTP/2 cleartext with prior knowledge only, gzip on |
 | 8443 | HTTP/2 over TLS (ALPN `h2`, falls back to `http/1.1`), gzip on |
 
 What the entry does:
@@ -43,10 +43,16 @@ What the entry does:
 - Every listener runs one worker process per CPU in the container's affinity
   mask (`MURO_HTTP_WORKERS` or `--workers` override). The library's default is
   one process, which is why the entry declares `"mode": "tuned"`.
-- `/baseline11`, `/baseline2`, `/pipeline`, `/echo`, `/spec` and `/spec/headers`
-  are matched by hand in `src/arena.c`, and query values are read from the raw
-  query slice, so the entry declares no routing, no middleware and no request
-  helpers in `completeness`.
+- `src/arena.c` registers every benchmark route on the library's router
+  (`/baseline11`, `/baseline2`, `/pipeline`, `/echo`, `/spec`,
+  `/spec/headers`, `/json/:count` and `/static/*`), and the router book
+  matches method and path. It reads the JSON count with `muro_http_param`
+  and `a`, `b` and `m` with `muro_http_query_get`. The library also has a
+  middleware pipeline (`muro_http_use`, `muro_http_route_use`), which this
+  entry does not install. POST bodies on `/baseline11`, `/baseline2`,
+  `/echo` and `/spec` are still collected by the handler itself, which copies
+  a buffered body or reads a streamed one in chunks, so the entry declares
+  `"request": false` in `completeness`.
 - `/json/{count}` is answered by `src/json_arena.c` and gzipped
   with libdeflate (level 1, bodies of 256 bytes and up).
 - `/static/<name>` is served by the static handler in `src/` (`static_serve.c`,

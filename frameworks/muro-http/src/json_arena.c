@@ -2,7 +2,7 @@
    HttpArena entry. Loads the 50-item dataset and serializes each JSON
    response.
    Copied unchanged from examples/json/json_arena.c in murolang/muro-http
-   at commit 6727eec85056d1860becc31d29cd798ec0a04797 (MIT License,
+   at commit 68ad3e3bb1e0caa45984c421cd451f1706fd7ced (MIT License,
    Copyright (c) 2026 Murolang; see LICENSE in this folder). It targets
    the C host API of muro-http at that commit. */
 #line 1
@@ -879,6 +879,24 @@ int json_arena_load(const char *path, const char *name) {
 void json_arena_free(void) {
   dataset_free();
   body_free();
+}
+
+int json_arena_respond(int64_t count, int64_t m, MuroHttpResponse *resp) {
+  static const char json_type[] = "Content-Type: application/json\r\n";
+  static const char text_type[] = "Content-Type: text/plain\r\n";
+  int rc;
+  if (count < 1 || count > ITEM_N) return reply(resp, 400, "Bad Request", text_type, "bad\n");
+  rc = serialize((int)count, m);
+  if (rc == -2) return reply(resp, 400, "Bad Request", text_type, "bad\n");
+  if (rc < 0) return reply(resp, 500, "Internal Server Error", text_type, "error\n");
+  resp->status = 200;
+  resp->reason = "OK";
+  resp->reason_len = 2;
+  resp->headers = json_type;
+  resp->headers_len = sizeof json_type - 1;
+  resp->body = g_body;
+  resp->body_len = g_body_len;
+  return 0;
 }
 
 int json_arena_dispatch(const MuroHttpRequest *req, MuroHttpResponse *resp) {

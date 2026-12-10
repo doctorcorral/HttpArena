@@ -1,6 +1,6 @@
 /* json_arena.h: interface of the /json endpoint module (json_arena.c).
    Copied unchanged from examples/json/json_arena.h in murolang/muro-http
-   at commit 6727eec85056d1860becc31d29cd798ec0a04797 (MIT License,
+   at commit 68ad3e3bb1e0caa45984c421cd451f1706fd7ced (MIT License,
    Copyright (c) 2026 Murolang; see LICENSE in this folder). It targets
    the C host API of muro-http at that commit. */
 #line 1
@@ -23,5 +23,10 @@ int json_arena_i64(const uint8_t *s, size_t n, int64_t *out);
 /* GET /json and /json/{count}. 1 when the path is that route and resp
    is filled, including 400 and 405. 0 when the path is not /json. */
 int json_arena_dispatch(const MuroHttpRequest *req, MuroHttpResponse *resp);
+
+/* Fill resp for a count and m the caller already parsed. 400 when
+   count is outside 1..50 or the totals overflow. 500 when the body
+   buffer cannot be grown. 0 always: the status is in resp. */
+int json_arena_respond(int64_t count, int64_t m, MuroHttpResponse *resp);
 
 #endif
