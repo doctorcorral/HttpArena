@@ -4,7 +4,7 @@
    /static files (static_serve.c). It also starts the four listeners and
    their worker processes.
    Copied unchanged from examples/arena/arena.c in murolang/muro-http at
-   commit f28282a06b0cbd245c11885666e21e71ae942ebb (MIT License,
+   commit 2f0b86d0f4fb73b0899be3ad3681bebdd314ed14 (MIT License,
    Copyright (c) 2026 Murolang; see LICENSE in this folder). It targets
    the C host API of muro-http at that commit. */
 #line 1
@@ -569,6 +569,9 @@ static int build_router(void) {
 
 static int on_req(const MuroHttpRequest *req, MuroHttpResponse *resp, void *user) {
   (void)user;
+  /* Absolute-form is already path and query. A target that still
+     does not start with '/' is not a route. OPTIONS * is answered
+     before this handler. */
   if (!req->target.p || req->target.n == 0 || req->target.p[0] != '/')
     return reply(resp, 400, "Bad Request", TEXT, "bad request\n");
   return muro_http_router_serve(req, resp, g_router);

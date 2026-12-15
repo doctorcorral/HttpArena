@@ -66,6 +66,8 @@ What the entry does:
   timer (`MuroHttpResponse.delay_ms`), so other connections keep being served.
   `ms` is 1 to 9 decimal digits and at most 600000; anything else is 400, and
   any other method is 405 with `Allow: GET`.
+- Absolute-form request targets (`GET http://host/path HTTP/1.1`) are accepted on
+  HTTP/1.1 and HTTP/1.0, as RFC 9112 §3.2.2 requires.
 
 Not implemented by muro-http today: HTTP/3, gRPC, WebSocket on the HTTP port in
 this entry, a Postgres client. The entry does not subscribe to the profiles
