@@ -2,7 +2,7 @@
    and .gz siblings used by the /static handler. It follows changes in the
    directory (inotify, with a stat on lookup otherwise).
    Copied unchanged from examples/static/static_cache.c in murolang/muro-http at
-   commit 2f0b86d0f4fb73b0899be3ad3681bebdd314ed14 (MIT License,
+   commit e67f6cdd0fda3e36ec3369f33e1994d2a66c89d1 (MIT License,
    Copyright (c) 2026 Murolang; see LICENSE in this folder). It targets
    the C host API of muro-http at that commit. */
 #line 1
