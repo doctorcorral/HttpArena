@@ -2,6 +2,8 @@
 *> HTTP/1.1 host for the emitted HTCPCP book.
 *> Sockets, accept, Content-Length framing, keep-alive, and pipelining.
 *> Status, additions, Safe, and the body come from CALL "REPLY".
+*> On Linux the loop waits with epoll, and the responses to all pipelined
+*> requests read together are gathered in one buffer and written at once.
 IDENTIFICATION DIVISION.
 PROGRAM-ID. server.
 
@@ -14,6 +16,13 @@ WORKING-STORAGE SECTION.
 78 SO-REUSEPORT VALUE 15.
 78 E-AGAIN VALUE 11.
 78 SC-NPROC VALUE 84.
+78 EPOLL-CTL-ADD VALUE 1.
+78 EPOLL-CTL-MOD VALUE 3.
+78 EPOLLIN VALUE 1.
+78 EPOLLOUT VALUE 4.
+78 EPOLLRDHUP VALUE 8192.
+78 MAX-EVENTS VALUE 1024.
+78 OUT-CAP VALUE 65536.
 >>ELSE
 78 SOL-SOCKET VALUE 65535.
 78 SO-REUSEADDR VALUE 4.
@@ -123,6 +132,29 @@ WORKING-STORAGE SECTION.
 01 CONN-AREA.
    05 CONN-BUF PIC X(8192) OCCURS 1024 TIMES.
 
+>>IF LINUX DEFINED
+*> struct epoll_event is packed on x86-64: a 4-byte mask, then 8 bytes of
+*> data, whose low half holds the connection slot (0 for the listener).
+01 EP-FD BINARY-LONG VALUE -1.
+01 NEV BINARY-LONG.
+01 EV-ONE.
+   05 EO-MASK BINARY-LONG UNSIGNED.
+   05 EO-SLOT BINARY-LONG.
+   05 EO-PAD BINARY-LONG VALUE 0.
+01 EV-LIST.
+   05 EV-ITEM OCCURS 1024 TIMES.
+      10 EV-MASK BINARY-LONG UNSIGNED.
+      10 EV-SLOT BINARY-LONG.
+      10 EV-PAD BINARY-LONG.
+01 CONN-OLEN BINARY-LONG OCCURS 1024 TIMES.
+01 CONN-OSENT BINARY-LONG OCCURS 1024 TIMES.
+01 CONN-OUT-AREA.
+   05 CONN-OUT PIC X(65536) OCCURS 1024 TIMES.
+01 BLOCKED PIC X.
+01 GONE PIC X.
+01 HOLD-OUT PIC X(65536).
+>>END-IF
+
 LINKAGE SECTION.
 01 SYS-ERRNO BINARY-LONG BASED.
 01 ENV-TEXT PIC X(32) BASED.
@@ -136,7 +168,12 @@ MAIN.
     PERFORM SPAWN-WORKERS
     PERFORM OPEN-LISTENER
     PERFORM INIT-CONNS
+>>IF LINUX DEFINED
+    PERFORM OPEN-EPOLL
+    PERFORM EPOLL-LOOP
+>>ELSE
     PERFORM SERVE-LOOP
+>>END-IF
     STOP RUN.
 
 CHOOSE-WORKERS.
@@ -233,6 +270,10 @@ INIT-CONNS.
     PERFORM VARYING S FROM 1 BY 1 UNTIL S > MAX-CONN
         MOVE -1 TO CONN-FD(S)
         MOVE 0 TO CONN-LEN(S)
+>>IF LINUX DEFINED
+        MOVE 0 TO CONN-OLEN(S)
+        MOVE 0 TO CONN-OSENT(S)
+>>END-IF
     END-PERFORM.
 
 SERVE-LOOP.
@@ -278,66 +319,205 @@ FILL-POLLS.
         END-IF
     END-PERFORM.
 
-ACCEPT-SOME.
+>>IF LINUX DEFINED
+OPEN-EPOLL.
+    CALL "epoll_create1" USING BY VALUE 0 RETURNING CALL-RESULT
+    IF CALL-INT < 0
+        DISPLAY "epoll_create1 failed" UPON SYSERR
+        STOP RUN RETURNING 1
+    END-IF
+    MOVE CALL-INT TO EP-FD
+    MOVE EPOLLIN TO EO-MASK
+    MOVE 0 TO EO-SLOT
+    CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-ADD
+        BY VALUE LFD BY REFERENCE EV-ONE RETURNING CALL-RESULT
+    IF CALL-INT < 0
+        DISPLAY "epoll_ctl failed" UPON SYSERR
+        STOP RUN RETURNING 1
+    END-IF.
+
+EPOLL-LOOP.
     PERFORM FOREVER
-        CALL "accept" USING BY VALUE LFD BY VALUE 0 BY VALUE 0
-            RETURNING CALL-RESULT
+        CALL "epoll_wait" USING BY VALUE EP-FD BY REFERENCE EV-LIST
+            BY VALUE MAX-EVENTS BY VALUE TOUT RETURNING CALL-RESULT
         IF CALL-INT < 0
-            EXIT PERFORM
-        END-IF
-        MOVE CALL-INT TO NFD
-        PERFORM FIND-SLOT
-        IF S = 0
-            CALL "close" USING BY VALUE NFD RETURNING CALL-RESULT
+            PERFORM LOAD-ERRNO
+            IF SYS-ERRNO NOT = E-INTR
+                DISPLAY "epoll_wait failed " SYS-ERRNO UPON SYSERR
+                STOP RUN RETURNING 1
+            END-IF
         ELSE
-            MOVE NFD TO CONN-FD(S)
-            MOVE 0 TO CONN-LEN(S)
-            MOVE LFD TO CHUNK
-            MOVE NFD TO LFD
-            PERFORM SET-NONBLOCK
-            MOVE CHUNK TO LFD
+            MOVE CALL-INT TO NEV
+            PERFORM VARYING K FROM 1 BY 1 UNTIL K > NEV
+                MOVE EV-SLOT(K) TO S
+                IF S = 0
+                    PERFORM ACCEPT-SOME
+                ELSE
+                    IF CONN-FD(S) >= 0
+                        IF CONN-OLEN(S) > CONN-OSENT(S)
+                            PERFORM FLUSH-OUT
+                            IF GONE = "N" AND BLOCKED = "N"
+                                PERFORM WATCH-IN
+                                PERFORM DRAIN-CONN
+                            END-IF
+                        ELSE
+                            PERFORM TAKE-CONN
+                        END-IF
+                    END-IF
+                END-IF
+            END-PERFORM
+        END-IF
+    END-PERFORM.
+
+*> Watch the connection for reading again, once its held output is out.
+WATCH-IN.
+    MOVE EPOLLIN TO EO-MASK
+    ADD EPOLLRDHUP TO EO-MASK
+    MOVE S TO EO-SLOT
+    CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-MOD
+        BY VALUE CONN-FD(S) BY REFERENCE EV-ONE RETURNING CALL-RESULT.
+
+*> Watch the connection for writing, while output is held.
+WATCH-OUT.
+    MOVE EPOLLOUT TO EO-MASK
+    MOVE S TO EO-SLOT
+    CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-MOD
+        BY VALUE CONN-FD(S) BY REFERENCE EV-ONE RETURNING CALL-RESULT.
+
+*> Write CONN-OUT(S)(CONN-OSENT + 1 : CONN-OLEN) with as few writes as the
+*> socket allows. What it does not take stays held until EPOLLOUT.
+FLUSH-OUT.
+    MOVE "N" TO BLOCKED
+    MOVE "N" TO GONE
+    PERFORM UNTIL CONN-OSENT(S) >= CONN-OLEN(S)
+        COMPUTE CHUNK = CONN-OLEN(S) - CONN-OSENT(S)
+        SET PTR TO ADDRESS OF CONN-OUT(S)
+        SET PTR UP BY CONN-OSENT(S)
+        CALL "write" USING BY VALUE CONN-FD(S) BY VALUE PTR BY VALUE CHUNK
+            RETURNING CALL-RESULT
+        IF CALL-INT > 0
+            ADD CALL-INT TO CONN-OSENT(S)
+        ELSE
             IF CALL-INT < 0
+                PERFORM LOAD-ERRNO
+            END-IF
+            IF CALL-INT < 0 AND (SYS-ERRNO = E-AGAIN OR SYS-ERRNO = E-INTR)
+                MOVE "Y" TO BLOCKED
+                PERFORM WATCH-OUT
+            ELSE
+                MOVE "Y" TO GONE
                 PERFORM DROP-CONN
             END-IF
-            CALL "setsockopt" USING BY VALUE NFD BY VALUE IPPROTO-TCP
-                BY VALUE TCP-NODELAY BY REFERENCE OPT-ONE BY VALUE 4
-                RETURNING CALL-RESULT
-        END-IF
-    END-PERFORM.
-
-FIND-SLOT.
-    MOVE 0 TO S
-    PERFORM VARYING I FROM 1 BY 1 UNTIL I > MAX-CONN
-        IF CONN-FD(I) < 0
-            MOVE I TO S
             EXIT PERFORM
         END-IF
-    END-PERFORM.
+    END-PERFORM
+    IF CONN-OSENT(S) >= CONN-OLEN(S)
+        MOVE 0 TO CONN-OLEN(S)
+        MOVE 0 TO CONN-OSENT(S)
+    END-IF.
 
-TAKE-CONN.
-    COMPUTE CHUNK = BUF-CAP - CONN-LEN(S)
-    IF CHUNK <= 0
-        PERFORM REJECT-CONN
-        EXIT PARAGRAPH
-    END-IF
-    SET PTR TO ADDRESS OF CONN-BUF(S)
-    SET PTR UP BY CONN-LEN(S)
-    CALL "read" USING BY VALUE CONN-FD(S) BY VALUE PTR BY VALUE CHUNK
-        RETURNING CALL-RESULT
-    IF CALL-INT = 0
-        PERFORM DROP-CONN
-        EXIT PARAGRAPH
-    END-IF
-    IF CALL-INT < 0
-        PERFORM LOAD-ERRNO
-        IF SYS-ERRNO NOT = E-AGAIN AND SYS-ERRNO NOT = E-INTR
-            PERFORM DROP-CONN
+*> Answer every whole request in the read buffer, gathering the responses,
+*> then write them with one flush.
+DRAIN-CONN.
+    MOVE "N" TO DEAD
+    PERFORM FOREVER
+        IF CONN-LEN(S) < 4
+            EXIT PERFORM
         END-IF
-        EXIT PARAGRAPH
-    END-IF
-    ADD CALL-INT TO CONN-LEN(S)
-    PERFORM DRAIN-CONN.
+        PERFORM FIND-HEADER
+        IF MARK = 0
+            IF CONN-LEN(S) > 6000
+                PERFORM REJECT-CONN
+                EXIT PARAGRAPH
+            END-IF
+            EXIT PERFORM
+        END-IF
+        PERFORM PARSE-LENGTH
+        IF SAW = 0
+            PERFORM REJECT-CONN
+            EXIT PARAGRAPH
+        END-IF
+        COMPUTE NEED = MARK + 3 + CLEN
+        IF NEED > SLICE-CAP OR NEED < 1
+            PERFORM REJECT-CONN
+            EXIT PARAGRAPH
+        END-IF
+        IF CONN-LEN(S) < NEED
+            EXIT PERFORM
+        END-IF
+        MOVE NEED TO REQ-L
+        MOVE CONN-BUF(S)(1:NEED) TO REQ-B(1:NEED)
+        CALL "REPLY" USING BY REFERENCE REQ RSP
+        IF CONN-OLEN(S) + RSP-L > OUT-CAP
+            PERFORM MAKE-ROOM
+            IF GONE = "Y"
+                EXIT PARAGRAPH
+            END-IF
+        END-IF
+        IF RSP-L > 0
+            MOVE RSP-B(1:RSP-L) TO CONN-OUT(S)(CONN-OLEN(S) + 1:RSP-L)
+            ADD RSP-L TO CONN-OLEN(S)
+        END-IF
+        COMPUTE REST = CONN-LEN(S) - NEED
+        IF REST > 0
+            MOVE CONN-BUF(S)(NEED + 1:REST) TO HOLD(1:REST)
+            MOVE HOLD(1:REST) TO CONN-BUF(S)(1:REST)
+        END-IF
+        MOVE REST TO CONN-LEN(S)
+    END-PERFORM
+    IF CONN-OLEN(S) > CONN-OSENT(S)
+        PERFORM FLUSH-OUT
+    END-IF.
 
+*> Send the gathered responses, if any, then the 400, then close.
+REJECT-CONN.
+    IF CONN-OLEN(S) > CONN-OSENT(S)
+        PERFORM FLUSH-OUT
+        IF GONE = "Y"
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE 0 TO SENT
+    PERFORM UNTIL SENT >= BAD-LEN
+        COMPUTE CHUNK = BAD-LEN - SENT
+        SET PTR TO ADDRESS OF BAD-RESP
+        SET PTR UP BY SENT
+        CALL "write" USING BY VALUE CONN-FD(S) BY VALUE PTR BY VALUE CHUNK
+            RETURNING CALL-RESULT
+        IF CALL-INT > 0
+            ADD CALL-INT TO SENT
+        ELSE
+            IF CALL-INT < 0
+                PERFORM LOAD-ERRNO
+                IF SYS-ERRNO = E-AGAIN OR SYS-ERRNO = E-INTR
+                    PERFORM WAIT-OUT
+                ELSE
+                    EXIT PERFORM
+                END-IF
+            ELSE
+                EXIT PERFORM
+            END-IF
+        END-IF
+    END-PERFORM
+    PERFORM DROP-CONN.
+
+WAIT-OUT.
+    MOVE CONN-FD(S) TO SV-FD
+    MOVE POLLOUT TO SV-EV
+    MOVE 0 TO SV-RV
+    MOVE SLOT-RAW TO ONE-RAW
+    CALL "poll" USING BY REFERENCE ONE-RAW BY VALUE 1 BY VALUE WAIT-MS
+        RETURNING CALL-RESULT.
+
+DROP-CONN.
+    IF CONN-FD(S) >= 0
+        CALL "close" USING BY VALUE CONN-FD(S) RETURNING CALL-RESULT
+        MOVE -1 TO CONN-FD(S)
+        MOVE 0 TO CONN-LEN(S)
+        MOVE 0 TO CONN-OLEN(S)
+        MOVE 0 TO CONN-OSENT(S)
+    END-IF.
+>>ELSE
 DRAIN-CONN.
     PERFORM FOREVER
         IF CONN-LEN(S) < 4
@@ -379,6 +559,142 @@ DRAIN-CONN.
         END-IF
         MOVE REST TO CONN-LEN(S)
     END-PERFORM.
+
+SEND-RSP.
+    MOVE 0 TO SENT
+    PERFORM UNTIL SENT >= RSP-L
+        COMPUTE CHUNK = RSP-L - SENT
+        SET PTR TO ADDRESS OF RSP-B
+        SET PTR UP BY SENT
+        CALL "write" USING BY VALUE CONN-FD(S) BY VALUE PTR BY VALUE CHUNK
+            RETURNING CALL-RESULT
+        IF CALL-INT > 0
+            ADD CALL-INT TO SENT
+        ELSE
+            PERFORM LOAD-ERRNO
+            IF SYS-ERRNO = E-AGAIN OR SYS-ERRNO = E-INTR
+                PERFORM WAIT-OUT
+                CALL "write" USING BY VALUE CONN-FD(S) BY VALUE PTR
+                    BY VALUE CHUNK RETURNING CALL-RESULT
+                IF CALL-INT > 0
+                    ADD CALL-INT TO SENT
+                ELSE
+                    MOVE "Y" TO DEAD
+                    EXIT PERFORM
+                END-IF
+            ELSE
+                MOVE "Y" TO DEAD
+                EXIT PERFORM
+            END-IF
+        END-IF
+    END-PERFORM.
+
+WAIT-OUT.
+    MOVE CONN-FD(S) TO SV-FD
+    MOVE POLLOUT TO SV-EV
+    MOVE 0 TO SV-RV
+    MOVE SLOT-RAW TO ONE-RAW
+    CALL "poll" USING BY REFERENCE ONE-RAW BY VALUE 1 BY VALUE WAIT-MS
+        RETURNING CALL-RESULT.
+
+REJECT-CONN.
+    MOVE 0 TO SENT
+    PERFORM UNTIL SENT >= BAD-LEN
+        COMPUTE CHUNK = BAD-LEN - SENT
+        SET PTR TO ADDRESS OF BAD-RESP
+        SET PTR UP BY SENT
+        CALL "write" USING BY VALUE CONN-FD(S) BY VALUE PTR BY VALUE CHUNK
+            RETURNING CALL-RESULT
+        IF CALL-INT > 0
+            ADD CALL-INT TO SENT
+        ELSE
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    PERFORM DROP-CONN.
+
+DROP-CONN.
+    IF CONN-FD(S) >= 0
+        CALL "close" USING BY VALUE CONN-FD(S) RETURNING CALL-RESULT
+        MOVE -1 TO CONN-FD(S)
+        MOVE 0 TO CONN-LEN(S)
+    END-IF.
+>>END-IF
+
+ACCEPT-SOME.
+    PERFORM FOREVER
+        CALL "accept" USING BY VALUE LFD BY VALUE 0 BY VALUE 0
+            RETURNING CALL-RESULT
+        IF CALL-INT < 0
+            EXIT PERFORM
+        END-IF
+        MOVE CALL-INT TO NFD
+        PERFORM FIND-SLOT
+        IF S = 0
+            CALL "close" USING BY VALUE NFD RETURNING CALL-RESULT
+        ELSE
+            MOVE NFD TO CONN-FD(S)
+            MOVE 0 TO CONN-LEN(S)
+>>IF LINUX DEFINED
+            MOVE 0 TO CONN-OLEN(S)
+            MOVE 0 TO CONN-OSENT(S)
+>>END-IF
+            MOVE LFD TO CHUNK
+            MOVE NFD TO LFD
+            PERFORM SET-NONBLOCK
+            MOVE CHUNK TO LFD
+            IF CALL-INT < 0
+                PERFORM DROP-CONN
+            ELSE
+                CALL "setsockopt" USING BY VALUE NFD BY VALUE IPPROTO-TCP
+                    BY VALUE TCP-NODELAY BY REFERENCE OPT-ONE BY VALUE 4
+                    RETURNING CALL-RESULT
+>>IF LINUX DEFINED
+                MOVE EPOLLIN TO EO-MASK
+                ADD EPOLLRDHUP TO EO-MASK
+                MOVE S TO EO-SLOT
+                CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-ADD
+                    BY VALUE NFD BY REFERENCE EV-ONE RETURNING CALL-RESULT
+                IF CALL-INT < 0
+                    PERFORM DROP-CONN
+                END-IF
+>>END-IF
+            END-IF
+        END-IF
+    END-PERFORM.
+
+FIND-SLOT.
+    MOVE 0 TO S
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > MAX-CONN
+        IF CONN-FD(I) < 0
+            MOVE I TO S
+            EXIT PERFORM
+        END-IF
+    END-PERFORM.
+
+TAKE-CONN.
+    COMPUTE CHUNK = BUF-CAP - CONN-LEN(S)
+    IF CHUNK <= 0
+        PERFORM REJECT-CONN
+        EXIT PARAGRAPH
+    END-IF
+    SET PTR TO ADDRESS OF CONN-BUF(S)
+    SET PTR UP BY CONN-LEN(S)
+    CALL "read" USING BY VALUE CONN-FD(S) BY VALUE PTR BY VALUE CHUNK
+        RETURNING CALL-RESULT
+    IF CALL-INT = 0
+        PERFORM DROP-CONN
+        EXIT PARAGRAPH
+    END-IF
+    IF CALL-INT < 0
+        PERFORM LOAD-ERRNO
+        IF SYS-ERRNO NOT = E-AGAIN AND SYS-ERRNO NOT = E-INTR
+            PERFORM DROP-CONN
+        END-IF
+        EXIT PARAGRAPH
+    END-IF
+    ADD CALL-INT TO CONN-LEN(S)
+    PERFORM DRAIN-CONN.
 
 FIND-HEADER.
     MOVE 0 TO MARK
@@ -489,6 +805,40 @@ LOOK-LENGTH.
         MOVE "Y" TO BAD-CL
     END-IF.
 
+>>IF LINUX DEFINED
+*> Make room for one more response behind the gathered output. Bytes
+*> already written are dropped from the front. If the socket is full, wait
+*> until it can be written and flush, so responses stay in order.
+MAKE-ROOM.
+    PERFORM COMPACT-OUT
+    IF CONN-OLEN(S) + RSP-L > OUT-CAP
+        PERFORM FLUSH-OUT
+        IF GONE = "Y"
+            EXIT PARAGRAPH
+        END-IF
+        PERFORM UNTIL CONN-OLEN(S) + RSP-L <= OUT-CAP
+            PERFORM WAIT-OUT
+            PERFORM FLUSH-OUT
+            IF GONE = "Y"
+                EXIT PARAGRAPH
+            END-IF
+            PERFORM COMPACT-OUT
+        END-PERFORM
+    END-IF.
+
+COMPACT-OUT.
+    IF CONN-OSENT(S) > 0
+        COMPUTE REST = CONN-OLEN(S) - CONN-OSENT(S)
+        IF REST > 0
+            MOVE CONN-OUT(S)(CONN-OSENT(S) + 1:REST) TO HOLD-OUT(1:REST)
+            MOVE HOLD-OUT(1:REST) TO CONN-OUT(S)(1:REST)
+        END-IF
+        MOVE REST TO CONN-OLEN(S)
+        MOVE 0 TO CONN-OSENT(S)
+    END-IF.
+
+*> Finish one response that did not fit beside held output, waiting for
+*> the socket when it is full.
 SEND-RSP.
     MOVE 0 TO SENT
     PERFORM UNTIL SENT >= RSP-L
@@ -503,51 +853,13 @@ SEND-RSP.
             PERFORM LOAD-ERRNO
             IF SYS-ERRNO = E-AGAIN OR SYS-ERRNO = E-INTR
                 PERFORM WAIT-OUT
-                CALL "write" USING BY VALUE CONN-FD(S) BY VALUE PTR
-                    BY VALUE CHUNK RETURNING CALL-RESULT
-                IF CALL-INT > 0
-                    ADD CALL-INT TO SENT
-                ELSE
-                    MOVE "Y" TO DEAD
-                    EXIT PERFORM
-                END-IF
             ELSE
                 MOVE "Y" TO DEAD
                 EXIT PERFORM
             END-IF
         END-IF
     END-PERFORM.
-
-WAIT-OUT.
-    MOVE CONN-FD(S) TO SV-FD
-    MOVE POLLOUT TO SV-EV
-    MOVE 0 TO SV-RV
-    MOVE SLOT-RAW TO ONE-RAW
-    CALL "poll" USING BY REFERENCE ONE-RAW BY VALUE 1 BY VALUE WAIT-MS
-        RETURNING CALL-RESULT.
-
-REJECT-CONN.
-    MOVE 0 TO SENT
-    PERFORM UNTIL SENT >= BAD-LEN
-        COMPUTE CHUNK = BAD-LEN - SENT
-        SET PTR TO ADDRESS OF BAD-RESP
-        SET PTR UP BY SENT
-        CALL "write" USING BY VALUE CONN-FD(S) BY VALUE PTR BY VALUE CHUNK
-            RETURNING CALL-RESULT
-        IF CALL-INT > 0
-            ADD CALL-INT TO SENT
-        ELSE
-            EXIT PERFORM
-        END-IF
-    END-PERFORM
-    PERFORM DROP-CONN.
-
-DROP-CONN.
-    IF CONN-FD(S) >= 0
-        CALL "close" USING BY VALUE CONN-FD(S) RETURNING CALL-RESULT
-        MOVE -1 TO CONN-FD(S)
-        MOVE 0 TO CONN-LEN(S)
-    END-IF.
+>>END-IF
 
 SET-NONBLOCK.
     CALL "muro_nonblock" USING BY VALUE LFD RETURNING CALL-RESULT.
