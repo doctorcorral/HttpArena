@@ -15,8 +15,9 @@ The endpoint handlers are in `src/` in this folder:
 - `src/json_arena.c` and `src/json_arena.h` answer `GET /json/{count}?m=`.
 - `src/json_post.c` and `src/json_post.h` answer `POST /json?k=<k>`:
   a strict JSON object or array, every array reversed and then rotated
-  right by `k`, written back as `application/json`. `arena.c` includes
-  `json_post.c` so the library makefile links it into `c/muro-arena`.
+  right by `k`, written back as `application/json`. The library makefile
+  compiles `json_post.c` as its own unit when that file is present.
+  Float conversion uses Ulf Adams' Ryu under `src/ryu` (Apache-2.0 or Boost-1.0).
 - `src/static_serve.c`, `src/static_http.c`, `src/static_cache.c` and their
   headers answer `/static/<name>`.
 - `src/LICENSE` is the MIT license of those files.

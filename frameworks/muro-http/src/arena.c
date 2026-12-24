@@ -6,8 +6,8 @@
    Based on examples/arena/arena.c in murolang/muro-http at
    commit e67f6cdd0fda3e36ec3369f33e1994d2a66c89d1 (MIT License,
    Copyright (c) 2026 Murolang; see LICENSE in this folder). It targets
-   the C host API of muro-http at that commit. json_post.c is compiled
-   into this file so the library makefile does not need another object. */
+   the C host API of muro-http at that commit. json_post.c is its own
+   translation unit. The library makefile compiles it when that file is present. */
 #line 1
 /* One process for every HttpArena profile muro-http can serve.
    Four listeners, each its own muro_http_serve process group.
@@ -1077,5 +1077,3 @@ int main(int argc, char **argv) {
   if (g_wake[1] >= 0) close(g_wake[1]);
   return rc;
 }
-
-#include "json_post.c"

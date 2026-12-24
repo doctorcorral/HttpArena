@@ -7,7 +7,7 @@ RUN apt-get -qq update && \
 # The muro-http library (books, emitted C in c/generated and the C host) at a
 # pinned commit. The generated C is committed, so the build needs a C compiler
 # and OpenSSL, not the muro compiler.
-ARG MURO_HTTP_REF=856c04634d802dc6e3ebcb438abed052b7f48066
+ARG MURO_HTTP_REF=ba7bfa37663ff2487023b7e68fd4c0fec94adb54
 RUN git init -q /src && cd /src && \
     git remote add origin https://github.com/murolang/muro-http.git && \
     git fetch -q --depth 1 origin ${MURO_HTTP_REF} && \
@@ -18,11 +18,13 @@ RUN git init -q /src && cd /src && \
 # answers POST /json?k=, and the static_serve, static_http and static_cache
 # files answer /static/<name>. They replace the copies under examples/ in
 # the checkout, so `make c/muro-arena` builds them with the library's own
-# rules and flags. arena.c includes json_post.c; the library makefile lists
-# the arena objects by name and does not pick up an extra file on its own.
+# rules and flags. json_post.c is its own translation unit when that file
+# is present (see the library makefile). It pulls in src/ryu for float
+# conversion. arena.c only declares json_post_handle.
 COPY src/arena.c /src/examples/arena/arena.c
 COPY src/json_arena.c src/json_arena.h /src/examples/json/
 COPY src/json_post.c src/json_post.h /src/examples/json/
+COPY src/ryu/ /src/examples/json/ryu/
 COPY src/static_serve.c src/static_serve.h src/static_http.c src/static_http.h src/static_cache.c src/static_cache.h /src/examples/static/
 
 WORKDIR /src

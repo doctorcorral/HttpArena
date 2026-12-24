@@ -14,6 +14,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Ulf Adams' Ryu, Apache-2.0 or Boost-1.0. Shortest round-trip
+   conversion both ways. s2d rejects a mantissa longer than 17
+   digits and jp_parse_f64 then uses strtod. */
+#define NDEBUG
+#include "ryu/d2s.c"
+#include "ryu/s2d.c"
+#undef NDEBUG
+
 #define JP_BODY_MAX (1024u * 1024u)
 /* A buffered reply has to fit in the host write buffer (69632) with
    the status line and headers. Larger bodies are pulled. */
@@ -99,8 +107,43 @@ typedef struct JpBuf {
 typedef struct JpOut {
   uint8_t *buf;
   size_t len;
+  size_t cap;
   size_t off;
 } JpOut;
+
+/* One spare reply buffer. A re-entered call allocates its own, and
+   pull_end returns whichever finishes first. Buffers past 256 KiB
+   (the 1 MiB validation body) are freed so they do not stick. */
+static uint8_t *jp_out_spare;
+static size_t jp_out_spare_cap;
+
+static void jp_out_recycle(uint8_t *p, size_t cap) {
+  if (!p) return;
+  if (cap == 0 || cap > 256u * 1024u) {
+    free(p);
+    return;
+  }
+  if (!jp_out_spare) {
+    jp_out_spare = p;
+    jp_out_spare_cap = cap;
+    return;
+  }
+  if (cap > jp_out_spare_cap) {
+    free(jp_out_spare);
+    jp_out_spare = p;
+    jp_out_spare_cap = cap;
+    return;
+  }
+  free(p);
+}
+
+static void jp_out_take(JpBuf *b) {
+  b->p = jp_out_spare;
+  b->cap = jp_out_spare ? jp_out_spare_cap : 0;
+  b->n = 0;
+  jp_out_spare = NULL;
+  jp_out_spare_cap = 0;
+}
 
 typedef struct JpSFrame {
   JpVal *v;
@@ -119,6 +162,36 @@ static int jp_text(MuroHttpResponse *resp, int status, const char *reason, const
   return 0;
 }
 
+/* One worker is one process, and a body read can re-enter the handler.
+   Spare chunks stay with whichever call is not using them. */
+enum { JP_CHUNK0 = 128 * 1024, JP_SPARE_MAX = 4, JP_SPARE_KEEP = 1024 * 1024 };
+
+static JpChunk *jp_spare;
+static int jp_spare_n;
+
+static JpChunk *jp_chunk_new(size_t cap) {
+  JpChunk **pp = &jp_spare;
+  JpChunk *c;
+  while (*pp) {
+    c = *pp;
+    if (c->cap >= cap) {
+      *pp = c->next;
+      jp_spare_n--;
+      c->next = NULL;
+      c->used = 0;
+      return c;
+    }
+    pp = &c->next;
+  }
+  if (cap > SIZE_MAX - sizeof(JpChunk) - 8u) return NULL;
+  c = malloc(sizeof(JpChunk) + cap + 8u);
+  if (!c) return NULL;
+  c->next = NULL;
+  c->cap = cap + 8u;
+  c->used = 0;
+  return c;
+}
+
 static void *jp_arena_alloc(JpArena *a, size_t n) {
   JpChunk *c;
   size_t off;
@@ -134,13 +207,11 @@ static void *jp_arena_alloc(JpArena *a, size_t n) {
       return p;
     }
   }
-  cap = 8192;
+  cap = JP_CHUNK0;
   if (n > cap) cap = n;
-  if (cap > SIZE_MAX - sizeof(JpChunk) - 8u) return NULL;
-  c = malloc(sizeof(JpChunk) + cap + 8u);
+  c = jp_chunk_new(cap);
   if (!c) return NULL;
   c->next = a->head;
-  c->cap = cap + 8u;
   c->used = n;
   a->head = c;
   return c->buf;
@@ -150,7 +221,15 @@ static void jp_arena_free(JpArena *a) {
   JpChunk *c = a->head;
   while (c) {
     JpChunk *next = c->next;
-    free(c);
+    c->used = 0;
+    c->next = NULL;
+    if (jp_spare_n < JP_SPARE_MAX && c->cap <= JP_SPARE_KEEP) {
+      c->next = jp_spare;
+      jp_spare = c;
+      jp_spare_n++;
+    } else {
+      free(c);
+    }
     c = next;
   }
   a->head = NULL;
@@ -199,21 +278,43 @@ static int jp_push_box(JpDoc *d, int kind) {
   return 0;
 }
 
-static int jp_tmp_add(JpDoc *d, unsigned char c) {
-  if (d->tmp_n == d->tmp_cap) {
-    size_t nc = d->tmp_cap ? d->tmp_cap * 2 : 64;
-    char *np;
-    if (nc < d->tmp_cap) return -2;
-    if (nc > JP_BODY_MAX + 8u) {
-      if (d->tmp_cap > JP_BODY_MAX) return -1;
+static int jp_tmp_reserve(JpDoc *d, size_t need) {
+  size_t nc;
+  char *np;
+  if (need <= d->tmp_cap) return 0;
+  if (need > JP_BODY_MAX + 8u) return -1;
+  nc = d->tmp_cap ? d->tmp_cap : 64;
+  while (nc < need) {
+    if (nc > JP_BODY_MAX) {
       nc = JP_BODY_MAX + 8u;
+      break;
     }
-    np = realloc(d->tmp, nc);
-    if (!np) return -2;
-    d->tmp = np;
-    d->tmp_cap = nc;
+    if (nc > SIZE_MAX / 2) return -2;
+    nc *= 2;
   }
+  if (nc < need) return -1;
+  np = realloc(d->tmp, nc);
+  if (!np) return -2;
+  d->tmp = np;
+  d->tmp_cap = nc;
+  return 0;
+}
+
+static int jp_tmp_add(JpDoc *d, unsigned char c) {
+  int rc = jp_tmp_reserve(d, d->tmp_n + 1);
+  if (rc < 0) return rc;
   d->tmp[d->tmp_n++] = (char)c;
+  return 0;
+}
+
+static int jp_tmp_append(JpDoc *d, const void *s, size_t n) {
+  int rc;
+  if (n == 0) return 0;
+  if (d->tmp_n > SIZE_MAX - n) return -2;
+  rc = jp_tmp_reserve(d, d->tmp_n + n);
+  if (rc < 0) return rc;
+  memcpy(d->tmp + d->tmp_n, s, n);
+  d->tmp_n += n;
   return 0;
 }
 
@@ -303,28 +404,67 @@ static int jp_emit_cp(JpDoc *d, unsigned cp) {
   return jp_tmp_add(d, (unsigned char)(0x80u | (cp & 0x3Fu)));
 }
 
+/* 0 copied, 1 the string has an escape or a control byte, -1 bad. */
+static int jp_take_plain(JpDoc *d, const uint8_t *p, size_t n, size_t *i, char **out,
+                         uint32_t *out_n) {
+  size_t j = *i;
+  int hi = 0;
+  while (j < n) {
+    unsigned char c = p[j];
+    if (c == '"') break;
+    if (c == '\\' || c < 0x20) return 1;
+    if (c >= 0x80) hi = 1;
+    j++;
+  }
+  if (j >= n) return -1;
+  {
+    size_t len = j - *i;
+    if (len > UINT32_MAX) return -1;
+    if (hi && !jp_utf8_ok((const char *)(p + *i), len)) return -1;
+    *i = j + 1;
+    if (len == 0) {
+      *out = NULL;
+      *out_n = 0;
+      return 0;
+    }
+    *out = jp_arena_alloc(&d->arena, len);
+    if (!*out) return -2;
+    memcpy(*out, p + (j - len), len);
+    *out_n = (uint32_t)len;
+    return 0;
+  }
+}
+
+static int jp_finish_string(JpDoc *d, char **out, uint32_t *out_n) {
+  if (!jp_utf8_ok(d->tmp, d->tmp_n)) return -1;
+  if (d->tmp_n > UINT32_MAX) return -1;
+  if (d->tmp_n == 0) {
+    *out = NULL;
+    *out_n = 0;
+    return 0;
+  }
+  *out = jp_arena_alloc(&d->arena, d->tmp_n);
+  if (!*out) return -2;
+  memcpy(*out, d->tmp, d->tmp_n);
+  *out_n = (uint32_t)d->tmp_n;
+  return 0;
+}
+
 static int jp_take_string(JpDoc *d, const uint8_t *p, size_t n, size_t *i, char **out,
                           uint32_t *out_n) {
+  int plain;
   d->tmp_n = 0;
   if (*i >= n || p[*i] != '"') return -1;
   *i += 1;
+  plain = jp_take_plain(d, p, n, i, out, out_n);
+  if (plain <= 0) return plain;
   while (*i < n) {
     unsigned char c = p[*i];
     int rc;
+    size_t run;
     if (c == '"') {
       *i += 1;
-      if (!jp_utf8_ok(d->tmp, d->tmp_n)) return -1;
-      if (d->tmp_n > UINT32_MAX) return -1;
-      if (d->tmp_n == 0) {
-        *out = NULL;
-        *out_n = 0;
-        return 0;
-      }
-      *out = jp_arena_alloc(&d->arena, d->tmp_n);
-      if (!*out) return -2;
-      memcpy(*out, d->tmp, d->tmp_n);
-      *out_n = (uint32_t)d->tmp_n;
-      return 0;
+      return jp_finish_string(d, out, out_n);
     }
     if (c == '\\') {
       unsigned char e;
@@ -363,9 +503,15 @@ static int jp_take_string(JpDoc *d, const uint8_t *p, size_t n, size_t *i, char 
       continue;
     }
     if (c < 0x20) return -1;
-    *i += 1;
-    rc = jp_tmp_add(d, c);
+    run = *i + 1;
+    while (run < n) {
+      unsigned char dch = p[run];
+      if (dch == '"' || dch == '\\' || dch < 0x20) break;
+      run++;
+    }
+    rc = jp_tmp_append(d, p + *i, run - *i);
     if (rc < 0) return rc;
+    *i = run;
   }
   return -1;
 }
@@ -414,7 +560,7 @@ static locale_t jp_c_locale(void) {
   return loc;
 }
 
-static int jp_parse_f64(const uint8_t *s, size_t n, double *out) {
+static int jp_parse_f64_slow(const uint8_t *s, size_t n, double *out) {
   char stack[128];
   char *heap = NULL;
   char *use;
@@ -443,6 +589,19 @@ static int jp_parse_f64(const uint8_t *s, size_t n, double *out) {
   }
   free(heap);
   return rc;
+}
+
+static int jp_parse_f64(const uint8_t *s, size_t n, double *out) {
+  double d = 0;
+  enum Status st;
+  if (n == 0 || n > JP_BODY_MAX || n > 2147483647u) return -1;
+  st = s2d_n((const char *)s, (int)n, &d);
+  if (st == SUCCESS) {
+    if (!isfinite(d)) return -1;
+    *out = d;
+    return 0;
+  }
+  return jp_parse_f64_slow(s, n, out);
 }
 
 static int jp_parse_number(JpDoc *d, const uint8_t *p, size_t n, size_t *i, JpVal **out) {
@@ -620,7 +779,7 @@ static int jp_arr_add(JpDoc *d, JpFrame *f, JpVal *v) {
 
 static int jp_obj_add(JpDoc *d, JpFrame *f, JpVal *v) {
   uint32_t idx;
-  int hr;
+  int hr = 0;
   if (f->box->n == UINT32_MAX) return -1;
   if (f->box->n == f->cap) {
     uint32_t nc = f->cap ? f->cap * 2u : 4u;
@@ -636,8 +795,28 @@ static int jp_obj_add(JpDoc *d, JpFrame *f, JpVal *v) {
   f->box->u.pairs[idx].key = f->key;
   f->box->u.pairs[idx].key_n = f->key_n;
   f->box->u.pairs[idx].val = v;
-  hr = jp_hash_add(d, f, idx);
-  if (hr < 0) return hr;
+  /* Record objects are small. A linear scan avoids a hash table on
+     every one of them. Past 16 keys the table earns its keep, and a
+     1 MiB object of distinct keys must not go quadratic. */
+  if (idx < 16 && !f->hash) {
+    uint32_t si;
+    for (si = 0; si < idx; si++) {
+      JpPair *old = &f->box->u.pairs[si];
+      if (old->key_n == f->key_n &&
+          (f->key_n == 0 || memcmp(old->key, f->key, f->key_n) == 0))
+        return -1;
+    }
+  } else {
+    if (!f->hash) {
+      uint32_t si;
+      for (si = 0; si < idx; si++) {
+        hr = jp_hash_add(d, f, si);
+        if (hr < 0) return hr;
+      }
+    }
+    hr = jp_hash_add(d, f, idx);
+    if (hr < 0) return hr;
+  }
   f->box->n = idx + 1u;
   f->expect = JP_EXP_SEP;
   f->key = NULL;
@@ -926,10 +1105,22 @@ static int jp_put(JpBuf *b, const void *s, size_t n) {
 
 static int jp_put_str(JpBuf *b, const char *s, uint32_t n) {
   static const char hex[] = "0123456789abcdef";
-  uint32_t i;
+  uint32_t i = 0;
   if (jp_putc(b, '"') < 0) return -1;
-  for (i = 0; i < n; i++) {
-    unsigned char c = s ? (unsigned char)s[i] : 0;
+  while (i < n) {
+    uint32_t j = i;
+    unsigned char c;
+    while (j < n) {
+      c = s ? (unsigned char)s[j] : 0;
+      if (c == '"' || c == '\\' || c < 0x20) break;
+      j++;
+    }
+    if (j > i) {
+      if (jp_put(b, s + i, (size_t)(j - i)) < 0) return -1;
+      i = j;
+      if (i >= n) break;
+    }
+    c = s ? (unsigned char)s[i] : 0;
     if (c == '"' || c == '\\') {
       if (jp_putc(b, '\\') < 0 || jp_putc(b, c) < 0) return -1;
     } else if (c < 0x20) {
@@ -939,27 +1130,42 @@ static int jp_put_str(JpBuf *b, const char *s, uint32_t n) {
     } else if (jp_putc(b, c) < 0) {
       return -1;
     }
+    i++;
   }
   return jp_putc(b, '"');
 }
 
 static int jp_put_i64(JpBuf *b, int64_t v) {
-  char tmp[32];
-  int n = snprintf(tmp, sizeof tmp, "%" PRId64, v);
-  if (n <= 0 || n >= (int)sizeof tmp) return -1;
-  return jp_put(b, tmp, (size_t)n);
+  char tmp[20];
+  uint32_t n = 0;
+  uint64_t u;
+  if (v < 0) {
+    u = (uint64_t)(-(v + 1)) + 1u;
+    if (jp_putc(b, '-') < 0) return -1;
+  } else {
+    u = (uint64_t)v;
+  }
+  do {
+    tmp[n++] = (char)('0' + (u % 10u));
+    u /= 10u;
+  } while (u);
+  while (n > 0) {
+    if (jp_putc(b, (unsigned char)tmp[--n]) < 0) return -1;
+  }
+  return 0;
 }
 
 static int jp_put_real(JpBuf *b, double d) {
-  char tmp[64];
+  char tmp[32];
   int n;
   int i;
   int marked = 0;
   if (!isfinite(d)) return -1;
-  n = snprintf(tmp, sizeof tmp, "%.17g", d);
+  /* Shortest round trip. A whole value would come back as an integer,
+     so those gain a trailing .0 and stay fractions. */
+  n = d2s_buffered_n(d, tmp);
   if (n <= 0 || n >= (int)sizeof tmp) return -1;
   for (i = 0; i < n; i++) {
-    if (tmp[i] == ',') tmp[i] = '.';
     if (tmp[i] == '.' || tmp[i] == 'e' || tmp[i] == 'E') marked = 1;
   }
   if (!marked) {
@@ -1126,7 +1332,7 @@ static int jp_pull(uint8_t *dst, size_t cap, void *user) {
 static void jp_pull_end(void *user) {
   JpOut *o = user;
   if (!o) return;
-  free(o->buf);
+  jp_out_recycle(o->buf, o->cap);
   free(o);
 }
 
@@ -1137,7 +1343,9 @@ int json_post_handle(const MuroHttpRequest *req, MuroHttpResponse *resp) {
   int rc;
   uint32_t k = 0;
   uint8_t *body = NULL;
+  const uint8_t *view = NULL;
   size_t body_n = 0;
+  int owned = 0;
   JpDoc doc;
   JpVal *root = NULL;
   JpBuf buf;
@@ -1156,11 +1364,23 @@ int json_post_handle(const MuroHttpRequest *req, MuroHttpResponse *resp) {
     (void)muro_http_body_discard(req);
     return jp_text(resp, 415, "Unsupported Media Type", "bad\n");
   }
-  rc = muro_http_body_take(req, &body, JP_BODY_MAX, &body_n);
-  if (rc == -2) return jp_text(resp, 413, "Payload Too Large", "bad\n");
-  if (rc != 1) return jp_text(resp, 400, "Bad Request", "bad\n");
-  pr = jp_parse(body ? body : (const uint8_t *)"", body_n, &doc, &root);
-  free(body);
+  /* A fully buffered body already lives in the connection buffer for
+     the rest of this call. Copying it first only adds a malloc. A
+     body that has not arrived yet is taken, which may re-enter. */
+  if (req->body.n > 0) {
+    if (!req->body.p) return jp_text(resp, 400, "Bad Request", "bad\n");
+    if (req->body.n > JP_BODY_MAX) return jp_text(resp, 413, "Payload Too Large", "bad\n");
+    view = req->body.p;
+    body_n = req->body.n;
+  } else {
+    rc = muro_http_body_take(req, &body, JP_BODY_MAX, &body_n);
+    if (rc == -2) return jp_text(resp, 413, "Payload Too Large", "bad\n");
+    if (rc != 1) return jp_text(resp, 400, "Bad Request", "bad\n");
+    view = body ? body : (const uint8_t *)"";
+    owned = 1;
+  }
+  pr = jp_parse(view, body_n, &doc, &root);
+  if (owned) free(body);
   if (pr == -2) {
     jp_doc_free(&doc);
     return jp_text(resp, 500, "Internal Server Error", "error\n");
@@ -1169,19 +1389,26 @@ int json_post_handle(const MuroHttpRequest *req, MuroHttpResponse *resp) {
     jp_doc_free(&doc);
     return jp_text(resp, 400, "Bad Request", "bad\n");
   }
+  jp_out_take(&buf);
+  if (buf.cap < body_n + 64u && jp_buf_reserve(&buf, body_n + 64u) < 0) {
+    jp_out_recycle(buf.p, buf.cap);
+    jp_doc_free(&doc);
+    return jp_text(resp, 500, "Internal Server Error", "error\n");
+  }
   if (jp_reorder(root, k) < 0 || jp_write(&buf, root) < 0) {
-    free(buf.p);
+    jp_out_recycle(buf.p, buf.cap);
     jp_doc_free(&doc);
     return jp_text(resp, 500, "Internal Server Error", "error\n");
   }
   jp_doc_free(&doc);
   out = calloc(1, sizeof *out);
   if (!out) {
-    free(buf.p);
+    jp_out_recycle(buf.p, buf.cap);
     return jp_text(resp, 500, "Internal Server Error", "error\n");
   }
   out->buf = buf.p;
   out->len = buf.n;
+  out->cap = buf.cap;
   resp->status = 200;
   resp->reason = "OK";
   resp->reason_len = 2;
