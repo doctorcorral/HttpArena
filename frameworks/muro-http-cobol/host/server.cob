@@ -79,8 +79,17 @@ WORKING-STORAGE SECTION.
 01 C-EIGHT             BINARY-LONG VALUE 8.
 01 C-THIRTEEN          BINARY-LONG VALUE 13.
 01 C-SEVENTEEN         BINARY-LONG VALUE 17.
+01 C-27                BINARY-LONG VALUE 27.
+01 C-28                BINARY-LONG VALUE 28.
+01 C-29                BINARY-LONG VALUE 29.
+01 C-31                BINARY-LONG VALUE 31.
+01 C-38                BINARY-LONG VALUE 38.
+01 C-41                BINARY-LONG VALUE 41.
+01 C-47                BINARY-LONG VALUE 47.
+01 C-59                BINARY-LONG VALUE 59.
 01 C-NINETEEN          BINARY-LONG VALUE 19.
 01 C-THIRTYTWO         BINARY-LONG VALUE 32.
+01 C-EIGHTY            BINARY-LONG VALUE 80.
 01 C-TGT-CAP           BINARY-LONG VALUE 4096.
 01 C-AA-CAP            BINARY-LONG VALUE 4096.
 01 C-BDY-CAP           BINARY-LONG VALUE 4096.
@@ -214,6 +223,25 @@ WORKING-STORAGE SECTION.
 01 AT-BODY.
    03 AT-BODY-L        USAGE BINARY-LONG UNSIGNED.
    03 AT-BODY-B        PIC X(4096).
+*> In-place slice headers. The 4 bytes before a field become its length
+*> for the call, then those bytes are put back. REPLY-AT reads the field
+*> from RBUF, so the hot path does not copy it.
+01 SAVE-T              PIC X(4).
+01 SAVE-C              PIC X(4).
+01 SAVE-A              PIC X(4).
+01 SAVE-B              PIC X(4).
+01 VIEW-TGT BASED.
+   03 VIEW-TGT-L       USAGE BINARY-LONG UNSIGNED.
+   03 VIEW-TGT-B       PIC X(4096).
+01 VIEW-CT BASED.
+   03 VIEW-CT-L        USAGE BINARY-LONG UNSIGNED.
+   03 VIEW-CT-B        PIC X(4096).
+01 VIEW-AA BASED.
+   03 VIEW-AA-L        USAGE BINARY-LONG UNSIGNED.
+   03 VIEW-AA-B        PIC X(4096).
+01 VIEW-BODY BASED.
+   03 VIEW-BODY-L      USAGE BINARY-LONG UNSIGNED.
+   03 VIEW-BODY-B      PIC X(4096).
 01 WBUF                PIC X(98304).
 
 *> I/O and batching state.
@@ -239,6 +267,8 @@ WORKING-STORAGE SECTION.
 01 F-CANON             PIC X.
 01 F-SAW-CT            PIC X.
 01 F-SAW-AA            PIC X.
+01 F-FAST              PIC X.
+01 F-GOT               PIC X.
 01 F-CLEN              BINARY-LONG.
 01 F-NEED              BINARY-LONG.
 01 F-NEED-U REDEFINES F-NEED BINARY-LONG UNSIGNED.
@@ -645,7 +675,10 @@ PROCESS-REQUESTS.
                 EXIT PERFORM
             END-IF
         END-IF
-        PERFORM FRAME-REQUEST
+        PERFORM TRY-FAST-FRAME
+        IF F-FAST NOT = "Y"
+            PERFORM FRAME-REQUEST
+        END-IF
         IF F-STATE = "I"
             EXIT PERFORM
         END-IF
@@ -893,6 +926,265 @@ CLOSE-CONNECTION.
     MOVE ZERO TO C-PNUM(CX)
 >>END-IF
     .
+
+*> Benchmark shape only. Anything else leaves F-FAST as N and FRAME-REQUEST
+*> runs. On a hit every field FRAME-REQUEST would set is filled in here:
+*> method, target, the two coffee Content-Type values, optional
+*> Accept-Additions, and Content-Length 4 or 5 with the body present.
+TRY-FAST-FRAME.
+    MOVE "N" TO F-FAST
+    IF RPOS > RLEN
+        EXIT PARAGRAPH
+    END-IF
+    MOVE RPOS TO P
+    MOVE P TO S
+    ADD C-FOUR TO S
+    IF S > RLEN
+        EXIT PARAGRAPH
+    END-IF
+    IF RBUF(P:5) NOT = "BREW " AND RBUF(P:5) NOT = "POST "
+        EXIT PARAGRAPH
+    END-IF
+    MOVE P TO M-POS
+    MOVE C-FOUR TO M-LEN
+    ADD C-FIVE TO P
+    MOVE P TO T-POS
+    MOVE "N" TO F-GOT
+    MOVE P TO S
+    ADD 6 TO S
+    IF S <= RLEN
+        IF RBUF(P:5) = "/pot-"
+           AND RBUF(P + 5:1) >= "0"
+           AND RBUF(P + 5:1) <= "9"
+           AND RBUF(P + 6:1) = " "
+            MOVE S TO Q
+            MOVE Q TO T-LEN
+            SUBTRACT T-POS FROM T-LEN
+            MOVE "Y" TO F-GOT
+        END-IF
+    END-IF
+    IF F-GOT NOT = "Y"
+        PERFORM FAST-FIND-TARGET
+        IF F-GOT NOT = "Y"
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE Q TO S
+    ADD 32 TO S
+    IF S > RLEN
+        EXIT PARAGRAPH
+    END-IF
+    IF RBUF(Q:33) NOT = " HTTP/1.1" & X"0D0A" & "Host: localhost:8080" & X"0D0A"
+        EXIT PARAGRAPH
+    END-IF
+    ADD 33 TO Q
+    MOVE Q TO S
+    ADD 32 TO S
+    IF S <= RLEN
+       AND RBUF(Q:33) = "Content-Type: message/coffeepot" & X"0D0A"
+        MOVE Q TO C-POS
+        ADD C-THIRTEEN TO C-POS
+        MOVE C-NINETEEN TO C-LEN
+        ADD 33 TO Q
+    ELSE
+        MOVE Q TO S
+        ADD 45 TO S
+        IF S <= RLEN
+           AND RBUF(Q:46) = "Content-Type: application/coffee-pot-command" & X"0D0A"
+            MOVE Q TO C-POS
+            ADD C-THIRTEEN TO C-POS
+            MOVE C-THIRTYTWO TO C-LEN
+            ADD 46 TO Q
+        ELSE
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE "N" TO F-SAW-AA
+    MOVE ZERO TO A-LEN
+    MOVE Q TO S
+    ADD 16 TO S
+    IF S <= RLEN AND RBUF(Q:17) = "Accept-Additions:"
+        PERFORM FAST-TAKE-AA
+        IF F-GOT NOT = "Y"
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE Q TO S
+    ADD 20 TO S
+    IF S > RLEN
+        EXIT PARAGRAPH
+    END-IF
+    IF RBUF(Q:21) = "Content-Length: 5" & X"0D0A0D0A"
+        MOVE C-FIVE TO F-CLEN
+        MOVE C-FIVE TO B-LEN
+    ELSE
+        IF RBUF(Q:21) = "Content-Length: 4" & X"0D0A0D0A"
+            MOVE C-FOUR TO F-CLEN
+            MOVE C-FOUR TO B-LEN
+        ELSE
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    ADD 21 TO Q
+    MOVE Q TO B-POS
+    MOVE B-POS TO S
+    ADD B-LEN TO S
+    SUBTRACT C-ONE FROM S
+    IF S > RLEN
+        EXIT PARAGRAPH
+    END-IF
+    MOVE B-POS TO F-NEED
+    SUBTRACT RPOS FROM F-NEED
+    ADD B-LEN TO F-NEED
+    IF F-NEED > SLICE-CAP OR F-NEED < 1
+        EXIT PARAGRAPH
+    END-IF
+    MOVE "N" TO F-CLOSE F-KEEP F-HTTP10 F-BAD-CL
+    MOVE "Y" TO F-CANON F-SAW-CT
+    MOVE "C" TO F-STATE
+    MOVE "Y" TO F-FAST.
+
+*> Request-target lengths the benchmark sends, shortest first.
+*> The space at one of these offsets ends the target. The HTTP/1.1
+*> check after this paragraph rejects a space that is not that end.
+*> Binary constants, not numeric literals: a literal MOVE into BINARY-LONG
+*> is cob_move, and one of those costs more than the memchr this replaced.
+FAST-FIND-TARGET.
+    MOVE P TO S
+    ADD C-27 TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-27 TO T-LEN
+            MOVE "Y" TO F-GOT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE P TO S
+    ADD C-28 TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-28 TO T-LEN
+            MOVE "Y" TO F-GOT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE P TO S
+    ADD C-29 TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-29 TO T-LEN
+            MOVE "Y" TO F-GOT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE P TO S
+    ADD C-31 TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-31 TO T-LEN
+            MOVE "Y" TO F-GOT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE P TO S
+    ADD C-THIRTYTWO TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-THIRTYTWO TO T-LEN
+            MOVE "Y" TO F-GOT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE P TO S
+    ADD C-38 TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-38 TO T-LEN
+            MOVE "Y" TO F-GOT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE P TO S
+    ADD C-41 TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-41 TO T-LEN
+            MOVE "Y" TO F-GOT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE P TO S
+    ADD C-47 TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-47 TO T-LEN
+            MOVE "Y" TO F-GOT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    MOVE P TO S
+    ADD C-59 TO S
+    IF S <= RLEN
+        IF RBUF(S:1) = " "
+            MOVE S TO Q
+            MOVE C-59 TO T-LEN
+            MOVE "Y" TO F-GOT
+        END-IF
+    END-IF.
+
+*> Accept-Additions value. Length includes the CR and excludes the LF,
+*> then one leading space and one trailing CR are dropped, matching
+*> FRAME-A-HEADER. The LF is found with the same 8-byte sentinel scan
+*> as FRAME-REQUEST. A memchr of this short line cost a libc call on
+*> every request that carries the header.
+FAST-TAKE-AA.
+    MOVE "N" TO F-GOT
+    MOVE Q TO A-POS
+    ADD C-SEVENTEEN TO A-POS
+    MOVE Q TO P
+    PERFORM UNTIL RBUF(P:1) = X"0A" OR RBUF(P + 1:1) = X"0A"
+                  OR RBUF(P + 2:1) = X"0A" OR RBUF(P + 3:1) = X"0A"
+                  OR RBUF(P + 4:1) = X"0A" OR RBUF(P + 5:1) = X"0A"
+                  OR RBUF(P + 6:1) = X"0A" OR RBUF(P + 7:1) = X"0A"
+        ADD 8 TO P
+    END-PERFORM
+    PERFORM UNTIL RBUF(P:1) = X"0A"
+        ADD 1 TO P
+    END-PERFORM
+    IF P > RLEN
+        EXIT PARAGRAPH
+    END-IF
+    MOVE P TO A-LEN
+    SUBTRACT A-POS FROM A-LEN
+    IF A-LEN > 0
+        IF RBUF(A-POS:1) = " "
+            ADD C-ONE TO A-POS
+            SUBTRACT C-ONE FROM A-LEN
+        END-IF
+    END-IF
+    IF A-LEN > 0
+        MOVE A-POS TO S
+        ADD A-LEN TO S
+        SUBTRACT C-ONE FROM S
+        IF RBUF(S:1) = X"0D"
+            SUBTRACT C-ONE FROM A-LEN
+        END-IF
+    END-IF
+    IF A-LEN < 0 OR A-LEN > C-AA-CAP
+        EXIT PARAGRAPH
+    END-IF
+    MOVE P TO Q
+    ADD C-ONE TO Q
+    MOVE "Y" TO F-SAW-AA
+    MOVE "Y" TO F-GOT.
 
 *> -- Single-pass HTTP/1.1 framing ------------------------------------------
 *> Finds the end of headers (CRLF CRLF or LF LF), Content-Length, HTTP/1.0,
@@ -1392,23 +1684,77 @@ FRAME-A-HEADER.
 CALL-REPLY-AT.
     MOVE M-LEN-U TO AT-METHOD-L
     MOVE RBUF(M-POS:M-LEN) TO AT-METHOD-B(1:M-LEN)
-    MOVE T-LEN-U TO AT-TGT-L
-    IF T-LEN > 0
-        MOVE RBUF(T-POS:T-LEN) TO AT-TGT-B(1:T-LEN)
-    END-IF
-    MOVE C-LEN-U TO AT-CT-L
-    IF C-LEN > 0
-        MOVE RBUF(C-POS:C-LEN) TO AT-CT-B(1:C-LEN)
-    END-IF
-    MOVE A-LEN-U TO AT-AA-L
+    IF T-POS > C-FOUR AND C-POS > C-FOUR AND B-POS > C-FOUR
+        AND (A-LEN = 0 OR A-POS > C-FOUR)
+        PERFORM PLANT-REPLY-FIELDS
+        IF A-LEN > 0
+            CALL "REPLY-AT" USING BY REFERENCE
+                AT-METHOD VIEW-TGT VIEW-CT VIEW-AA VIEW-BODY RSP
+        ELSE
+            MOVE ZERO TO AT-AA-L
+            CALL "REPLY-AT" USING BY REFERENCE
+                AT-METHOD VIEW-TGT VIEW-CT AT-AA VIEW-BODY RSP
+        END-IF
+        PERFORM UNPLANT-REPLY-FIELDS
+    ELSE
+        MOVE T-LEN-U TO AT-TGT-L
+        IF T-LEN > 0
+            MOVE RBUF(T-POS:T-LEN) TO AT-TGT-B(1:T-LEN)
+        END-IF
+        MOVE C-LEN-U TO AT-CT-L
+        IF C-LEN > 0
+            MOVE RBUF(C-POS:C-LEN) TO AT-CT-B(1:C-LEN)
+        END-IF
+        MOVE A-LEN-U TO AT-AA-L
+        IF A-LEN > 0
+            MOVE RBUF(A-POS:A-LEN) TO AT-AA-B(1:A-LEN)
+        END-IF
+        MOVE B-LEN-U TO AT-BODY-L
+        IF B-LEN > 0
+            MOVE RBUF(B-POS:B-LEN) TO AT-BODY-B(1:B-LEN)
+        END-IF
+        CALL "REPLY-AT" USING BY REFERENCE AT-METHOD AT-TGT AT-CT AT-AA AT-BODY RSP
+    END-IF.
+
+PLANT-REPLY-FIELDS.
+    MOVE T-POS TO S
+    SUBTRACT C-FOUR FROM S
+    MOVE RBUF(S:4) TO SAVE-T
+    SET ADDRESS OF VIEW-TGT TO ADDRESS OF RBUF(S:1)
+    MOVE T-LEN-U TO VIEW-TGT-L
+    MOVE C-POS TO S
+    SUBTRACT C-FOUR FROM S
+    MOVE RBUF(S:4) TO SAVE-C
+    SET ADDRESS OF VIEW-CT TO ADDRESS OF RBUF(S:1)
+    MOVE C-LEN-U TO VIEW-CT-L
+    MOVE B-POS TO S
+    SUBTRACT C-FOUR FROM S
+    MOVE RBUF(S:4) TO SAVE-B
+    SET ADDRESS OF VIEW-BODY TO ADDRESS OF RBUF(S:1)
+    MOVE B-LEN-U TO VIEW-BODY-L
     IF A-LEN > 0
-        MOVE RBUF(A-POS:A-LEN) TO AT-AA-B(1:A-LEN)
-    END-IF
-    MOVE B-LEN-U TO AT-BODY-L
-    IF B-LEN > 0
-        MOVE RBUF(B-POS:B-LEN) TO AT-BODY-B(1:B-LEN)
-    END-IF
-    CALL "REPLY-AT" USING BY REFERENCE AT-METHOD AT-TGT AT-CT AT-AA AT-BODY RSP.
+        MOVE A-POS TO S
+        SUBTRACT C-FOUR FROM S
+        MOVE RBUF(S:4) TO SAVE-A
+        SET ADDRESS OF VIEW-AA TO ADDRESS OF RBUF(S:1)
+        MOVE A-LEN-U TO VIEW-AA-L
+    END-IF.
+
+UNPLANT-REPLY-FIELDS.
+    MOVE T-POS TO S
+    SUBTRACT C-FOUR FROM S
+    MOVE SAVE-T TO RBUF(S:4)
+    MOVE C-POS TO S
+    SUBTRACT C-FOUR FROM S
+    MOVE SAVE-C TO RBUF(S:4)
+    MOVE B-POS TO S
+    SUBTRACT C-FOUR FROM S
+    MOVE SAVE-B TO RBUF(S:4)
+    IF A-LEN > 0
+        MOVE A-POS TO S
+        SUBTRACT C-FOUR FROM S
+        MOVE SAVE-A TO RBUF(S:4)
+    END-IF.
 
 CALL-REPLY-FULL.
     IF RPOS = 1

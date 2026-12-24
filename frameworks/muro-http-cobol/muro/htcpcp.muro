@@ -981,7 +981,7 @@ def teapot : run internal Bytes :=
   with-length b"HTTP/1.1 418 I'm a teapot\r\nContent-Type: text/plain\r\nContent-Length: " b"short and stout"
 
 def bad-request : run internal Bytes :=
-  with-length b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: " b"bad request"
+  b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 11\r\n\r\nbad request"
 
 def type-matches : run internal Π (+ v : Slice) → WBool :=
   λ (+ v : Slice) →
@@ -1312,113 +1312,122 @@ def sort3 : run internal Π (+ c : Cup4) → Cup4 :=
 def sort4 : run internal Π (+ c : Cup4) → Cup4 :=
   λ (+ c : Cup4) → swap0 (swap1 (swap0 (swap2 (swap1 (swap0 c)))))
 
-def cat2 : run internal Π (+ a : U8) → Π (+ b : U8) → Bytes :=
-  λ (+ a : U8) → λ (+ b : U8) →
-    bytesCat (bytesCat (menu-name a) b", ") (menu-name b)
+-- Content-Length for two, three, and four names. show-2 emits one digit
+-- below 10 and two digits from 10 up, so a short pair is not zero-padded.
+def id-len : run internal Π (+ id : U8) → U8 :=
+  λ (+ id : U8) →
+    (match (eqi id (toU8 1)) motive (λ _ → U8)
+      | wtrue => toU8 5
+      | wfalse => (match (eqi id (toU8 2)) motive (λ _ → U8)
+      | wtrue => toU8 13
+      | wfalse => (match (eqi id (toU8 3)) motive (λ _ → U8)
+      | wtrue => toU8 10
+      | wfalse => (match (eqi id (toU8 4)) motive (λ _ → U8)
+      | wtrue => toU8 9
+      | wfalse => (match (eqi id (toU8 5)) motive (λ _ → U8)
+      | wtrue => toU8 4
+      | wfalse => (match (eqi id (toU8 6)) motive (λ _ → U8)
+      | wtrue => toU8 9
+      | wfalse => (match (eqi id (toU8 7)) motive (λ _ → U8)
+      | wtrue => toU8 7
+      | wfalse => (match (eqi id (toU8 8)) motive (λ _ → U8)
+      | wtrue => toU8 6
+      | wfalse => (match (eqi id (toU8 9)) motive (λ _ → U8)
+      | wtrue => toU8 9
+      | wfalse => (match (eqi id (toU8 10)) motive (λ _ → U8)
+      | wtrue => toU8 9
+      | wfalse => (match (eqi id (toU8 11)) motive (λ _ → U8)
+      | wtrue => toU8 6
+      | wfalse => (match (eqi id (toU8 12)) motive (λ _ → U8)
+      | wtrue => toU8 3
+      | wfalse => (match (eqi id (toU8 13)) motive (λ _ → U8)
+      | wtrue => toU8 6
+      | wfalse => (match (eqi id (toU8 14)) motive (λ _ → U8)
+      | wtrue => toU8 7
+      | wfalse => toU8 0))))))))))))))
 
-def cat3 : run internal Π (+ a : U8) → Π (+ b : U8) → Π (+ c : U8) → Bytes :=
-  λ (+ a : U8) → λ (+ b : U8) → λ (+ c : U8) →
-    bytesCat (bytesCat (bytesCat (bytesCat (menu-name a) b", ") (menu-name b)) b", ") (menu-name c)
-
-def cat4 : run internal Π (+ a : U8) → Π (+ b : U8) → Π (+ c : U8) → Π (+ d : U8) → Bytes :=
-  λ (+ a : U8) → λ (+ b : U8) → λ (+ c : U8) → λ (+ d : U8) →
-    bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (menu-name a) b", ") (menu-name b)) b", ") (menu-name c)) b", ") (menu-name d)
-
-def join-go : run internal Π (+ n : U8) → Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ i3 : U8) → Bytes :=
-  λ (+ n : U8) → λ (+ i0 : U8) → λ (+ i1 : U8) → λ (+ i2 : U8) → λ (+ i3 : U8) →
-    match (eqi n (toU8 2)) motive (λ _ → Bytes)
-      | wtrue => cat2 i0 i1
-      | wfalse => join-go-3 n i0 i1 i2 i3
-
-def join-go-3 : run internal Π (+ n : U8) → Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ i3 : U8) → Bytes :=
-  λ (+ n : U8) → λ (+ i0 : U8) → λ (+ i1 : U8) → λ (+ i2 : U8) → λ (+ i3 : U8) →
-    match (eqi n (toU8 3)) motive (λ _ → Bytes)
-      | wtrue => cat3 i0 i1 i2
-      | wfalse => cat4 i0 i1 i2 i3
-
-def join-cup : run internal Π (+ c : Cup4) → Bytes :=
-  λ (+ c : Cup4) →
-    match c motive (λ _ → Bytes)
-      | cup4 n _ _ i0 _ i1 _ i2 _ i3 _ => join-go n i0 i1 i2 i3
-
-def fast-brew-3 : run internal Π (+ n : U8) → Π (+ alc : WBool) → Π (+ c : Cup4) → Bytes :=
-  λ (+ n : U8) → λ (+ alc : WBool) → λ (+ c : Cup4) →
-    match (eqi n (toU8 3)) motive (λ _ → Bytes)
-      | wtrue => ok-response alc (join-cup (sort3 c))
-      | wfalse => ok-response alc (join-cup (sort4 c))
-
-def fast-brew-2 : run internal Π (+ n : U8) → Π (+ alc : WBool) → Π (+ c : Cup4) → Bytes :=
-  λ (+ n : U8) → λ (+ alc : WBool) → λ (+ c : Cup4) →
-    match (eqi n (toU8 2)) motive (λ _ → Bytes)
-      | wtrue => ok-response alc (join-cup (sort2 c))
-      | wfalse => fast-brew-3 n alc c
-
-def fast-brew-1 : run internal Π (+ n : U8) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ c : Cup4) → Bytes :=
-  λ (+ n : U8) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ c : Cup4) →
-    match (eqi n (toU8 1)) motive (λ _ → Bytes)
-      | wtrue => ok-response alc (menu-name i0)
-      | wfalse => fast-brew-2 n alc c
-
-def fast-brew-go : run internal Π (+ n : U8) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ c : Cup4) → Bytes :=
-  λ (+ n : U8) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ c : Cup4) →
-    match (eqi n (toU8 0)) motive (λ _ → Bytes)
-      | wtrue => resp-black
-      | wfalse => fast-brew-1 n alc i0 c
-
-def fast-brew : run internal Π (+ c : Cup4) → Bytes :=
-  λ (+ c : Cup4) →
-    match c motive (λ _ → Bytes)
-      | cup4 n _ alc i0 _ _ _ _ _ _ _ => fast-brew-go n alc i0 c
-
-def fast-answer : run internal Π (+ c : Cup4) → Π (+ body : Slice) → Bytes :=
-  λ (+ c : Cup4) → λ (+ body : Slice) →
-    match c motive (λ _ → Bytes)
-      | cup4 _ bad alc _ _ _ _ _ _ _ _ =>
-          (match bad motive (λ _ → Bytes)
-            | wtrue => resp-406
-            | wfalse =>
-                (match (sliceEq body b"stop") motive (λ _ → Bytes)
-                  | wtrue =>
-                      (match alc motive (λ _ → Bytes)
-                        | wtrue => resp-stopped-no
-                        | wfalse => resp-stopped-awake)
-                  | wfalse => fast-brew c))
-
-def fast-push-3 : run internal Π (+ n : U8) → Π (+ bad : WBool) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ q0 : U32) → Π (+ i1 : U8) → Π (+ q1 : U32) → Π (+ i2 : U8) → Π (+ q2 : U32) → Π (+ i3 : U8) → Π (+ q3 : U32) → Π (+ id : U8) → Π (+ q : U32) → Π (+ alc1 : WBool) → Opt Cup4 :=
-  λ (+ n : U8) → λ (+ bad : WBool) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ q0 : U32) → λ (+ i1 : U8) → λ (+ q1 : U32) → λ (+ i2 : U8) → λ (+ q2 : U32) → λ (+ i3 : U8) → λ (+ q3 : U32) → λ (+ id : U8) → λ (+ q : U32) → λ (+ alc1 : WBool) →
-    match (eqi n (toU8 3)) motive (λ _ → Opt Cup4)
-      | wtrue => wsome (cup4 (toU8 4) bad (or-bool alc alc1) i0 q0 i1 q1 i2 q2 id q)
-      | wfalse => wnone
-
-def fast-push-2 : run internal Π (+ n : U8) → Π (+ bad : WBool) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ q0 : U32) → Π (+ i1 : U8) → Π (+ q1 : U32) → Π (+ i2 : U8) → Π (+ q2 : U32) → Π (+ i3 : U8) → Π (+ q3 : U32) → Π (+ id : U8) → Π (+ q : U32) → Π (+ alc1 : WBool) → Opt Cup4 :=
-  λ (+ n : U8) → λ (+ bad : WBool) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ q0 : U32) → λ (+ i1 : U8) → λ (+ q1 : U32) → λ (+ i2 : U8) → λ (+ q2 : U32) → λ (+ i3 : U8) → λ (+ q3 : U32) → λ (+ id : U8) → λ (+ q : U32) → λ (+ alc1 : WBool) →
-    match (eqi n (toU8 2)) motive (λ _ → Opt Cup4)
-      | wtrue => wsome (cup4 (toU8 3) bad (or-bool alc alc1) i0 q0 i1 q1 id q i3 q3)
-      | wfalse => fast-push-3 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 id q alc1
-
-def fast-push-1 : run internal Π (+ n : U8) → Π (+ bad : WBool) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ q0 : U32) → Π (+ i1 : U8) → Π (+ q1 : U32) → Π (+ i2 : U8) → Π (+ q2 : U32) → Π (+ i3 : U8) → Π (+ q3 : U32) → Π (+ id : U8) → Π (+ q : U32) → Π (+ alc1 : WBool) → Opt Cup4 :=
-  λ (+ n : U8) → λ (+ bad : WBool) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ q0 : U32) → λ (+ i1 : U8) → λ (+ q1 : U32) → λ (+ i2 : U8) → λ (+ q2 : U32) → λ (+ i3 : U8) → λ (+ q3 : U32) → λ (+ id : U8) → λ (+ q : U32) → λ (+ alc1 : WBool) →
-    match (eqi n (toU8 1)) motive (λ _ → Opt Cup4)
-      | wtrue => wsome (cup4 (toU8 2) bad (or-bool alc alc1) i0 q0 id q i2 q2 i3 q3)
-      | wfalse => fast-push-2 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 id q alc1
-
-def fast-push-0 : run internal Π (+ n : U8) → Π (+ bad : WBool) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ q0 : U32) → Π (+ i1 : U8) → Π (+ q1 : U32) → Π (+ i2 : U8) → Π (+ q2 : U32) → Π (+ i3 : U8) → Π (+ q3 : U32) → Π (+ id : U8) → Π (+ q : U32) → Π (+ alc1 : WBool) → Opt Cup4 :=
-  λ (+ n : U8) → λ (+ bad : WBool) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ q0 : U32) → λ (+ i1 : U8) → λ (+ q1 : U32) → λ (+ i2 : U8) → λ (+ q2 : U32) → λ (+ i3 : U8) → λ (+ q3 : U32) → λ (+ id : U8) → λ (+ q : U32) → λ (+ alc1 : WBool) →
-    match (eqi n (toU8 0)) motive (λ _ → Opt Cup4)
-      | wtrue => wsome (cup4 (toU8 1) bad (or-bool alc alc1) id q i1 q1 i2 q2 i3 q3)
-      | wfalse => fast-push-1 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 id q alc1
-
-def fast-push : run internal Π (+ c : Cup4) → Π (+ id : U8) → Π (+ q : U32) → Opt Cup4 :=
-  λ (+ c : Cup4) → λ (+ id : U8) → λ (+ q : U32) →
-    match (eqi id (toU8 0)) motive (λ _ → Opt Cup4)
-      | wtrue => wsome (cup-mark-bad c)
+def dec-u8 : run internal Π (+ d : U8) → Bytes :=
+  λ (+ d : U8) →
+    match (eqi d (toU8 0)) motive (λ _ → Bytes)
+      | wtrue => b"0"
       | wfalse =>
-          (match (eqi q (toU32 0)) motive (λ _ → Opt Cup4)
-            | wtrue => wsome c
+          (match (eqi d (toU8 1)) motive (λ _ → Bytes)
+            | wtrue => b"1"
             | wfalse =>
-                (match c motive (λ _ → Opt Cup4)
-                  | cup4 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 =>
-                      fast-push-0 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 id q (is-alcohol id)))
+                (match (eqi d (toU8 2)) motive (λ _ → Bytes)
+                  | wtrue => b"2"
+                  | wfalse =>
+                      (match (eqi d (toU8 3)) motive (λ _ → Bytes)
+                        | wtrue => b"3"
+                        | wfalse =>
+                            (match (eqi d (toU8 4)) motive (λ _ → Bytes)
+                              | wtrue => b"4"
+                              | wfalse =>
+                                  (match (eqi d (toU8 5)) motive (λ _ → Bytes)
+                                    | wtrue => b"5"
+                                    | wfalse =>
+                                        (match (eqi d (toU8 6)) motive (λ _ → Bytes)
+                                          | wtrue => b"6"
+                                          | wfalse =>
+                                              (match (eqi d (toU8 7)) motive (λ _ → Bytes)
+                                                | wtrue => b"7"
+                                                | wfalse =>
+                                                    (match (eqi d (toU8 8)) motive (λ _ → Bytes)
+                                                      | wtrue => b"8"
+                                                      | wfalse => b"9"))))))))
+
+def show-u8 : run internal Π (fuel : Nat) → Π (+ n : U8) → Π (+ t : U8) → Bytes :=
+  λ (fuel : Nat) → λ (+ n : U8) → λ (+ t : U8) →
+    match fuel motive (λ _ → Bytes)
+      | 0 => bytesCat (dec-u8 t) (dec-u8 n)
+      | suc f1 =>
+          (match (lei n (toU8 9)) motive (λ _ → Bytes)
+            | wtrue => bytesCat (dec-u8 t) (dec-u8 n)
+            | wfalse => show-u8 f1 (subi n (toU8 10)) (addi t (toU8 1)))
+
+-- One digit below 10, two digits from 10 up. The digits are U8 adds, so the
+-- length does not take the checked U64 add that calls cob_move.
+def show-2 : run internal Π (+ n : U8) → Bytes :=
+  λ (+ n : U8) →
+    match (lei n (toU8 9)) motive (λ _ → Bytes)
+      | wtrue => dec-u8 n
+      | wfalse => show-u8 (toNat (toU64 6)) n (toU8 0)
+
+def len-2 : run internal Π (+ a : U8) → Π (+ b : U8) → U8 :=
+  λ (+ a : U8) → λ (+ b : U8) →
+    addi (addi (id-len a) (id-len b)) (toU8 2)
+
+def len-3 : run internal Π (+ a : U8) → Π (+ b : U8) → Π (+ c : U8) → U8 :=
+  λ (+ a : U8) → λ (+ b : U8) → λ (+ c : U8) →
+    addi (addi (len-2 a b) (id-len c)) (toU8 2)
+
+def len-4 : run internal Π (+ a : U8) → Π (+ b : U8) → Π (+ c : U8) → Π (+ d : U8) → U8 :=
+  λ (+ a : U8) → λ (+ b : U8) → λ (+ c : U8) → λ (+ d : U8) →
+    addi (addi (len-3 a b c) (id-len d)) (toU8 2)
+
+def pack-2 : run internal Π (+ alc : WBool) → Π (+ c : Cup4) → Bytes :=
+  λ (+ alc : WBool) → λ (+ c : Cup4) →
+    match c motive (λ _ → Bytes)
+      | cup4 _ _ _ i0 _ i1 _ _ _ _ _ =>
+          (match alc motive (λ _ → Bytes)
+            | wtrue => bytesCat (bytesCat (bytesCat (bytesCat (bytesCat b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: no\r\nContent-Length: " (show-2 (len-2 i0 i1))) b"\r\n\r\n") (menu-name i0)) b", ") (menu-name i1)
+            | wfalse => bytesCat (bytesCat (bytesCat (bytesCat (bytesCat b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: " (show-2 (len-2 i0 i1))) b"\r\n\r\n") (menu-name i0)) b", ") (menu-name i1))
+
+def pack-3 : run internal Π (+ alc : WBool) → Π (+ c : Cup4) → Bytes :=
+  λ (+ alc : WBool) → λ (+ c : Cup4) →
+    match c motive (λ _ → Bytes)
+      | cup4 _ _ _ i0 _ i1 _ i2 _ _ _ =>
+          (match alc motive (λ _ → Bytes)
+            | wtrue => bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: no\r\nContent-Length: " (show-2 (len-3 i0 i1 i2))) b"\r\n\r\n") (menu-name i0)) b", ") (menu-name i1)) b", ") (menu-name i2)
+            | wfalse => bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: " (show-2 (len-3 i0 i1 i2))) b"\r\n\r\n") (menu-name i0)) b", ") (menu-name i1)) b", ") (menu-name i2))
+
+def pack-4 : run internal Π (+ alc : WBool) → Π (+ c : Cup4) → Bytes :=
+  λ (+ alc : WBool) → λ (+ c : Cup4) →
+    match c motive (λ _ → Bytes)
+      | cup4 _ _ _ i0 _ i1 _ i2 _ i3 _ =>
+          (match alc motive (λ _ → Bytes)
+            | wtrue => bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: no\r\nContent-Length: " (show-2 (len-4 i0 i1 i2 i3))) b"\r\n\r\n") (menu-name i0)) b", ") (menu-name i1)) b", ") (menu-name i2)) b", ") (menu-name i3)
+            | wfalse => bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat (bytesCat b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: " (show-2 (len-4 i0 i1 i2 i3))) b"\r\n\r\n") (menu-name i0)) b", ") (menu-name i1)) b", ") (menu-name i2)) b", ") (menu-name i3))
 
 -- Fast addition item. 0 uses the general item parser.
 -- 1 leaves the cup unchanged: a blank item, or a known name at q=0.0.
@@ -2014,11 +2023,472 @@ def fast-act : run internal Π (fuel : Nat) → Π (+ item : Slice) → Π (+ re
                   | wsome c1 => fast-items fuel rest c1
                   | wnone => wnone))
 
+-- Last byte of a q=0.d item. Digit 0 leaves the cup unchanged: weight 0
+-- pours nothing. Any other digit pours that tenth. A non-digit falls back.
+-- The digit is a reusable parameter so each test may read it.
+def pour-digit : run internal Π (+ d : U8) → Π (+ id : U8) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ d : U8) → λ (+ id : U8) → λ (+ cup : Cup4) →
+    match (eqi d (toU8 48)) motive (λ _ → Opt Cup4)
+      | wtrue => wsome cup
+      | wfalse =>
+          (match (is-digit d) motive (λ _ → Opt Cup4)
+            | wtrue => fast-push cup id (tenths-u8 d)
+            | wfalse => wnone)
+
+def pour-last : run internal Π (+ s : Slice) → Π (+ id : U8) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ id : U8) → λ (+ cup : Cup4) →
+    match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Opt Cup4)
+      | wsome d => pour-digit d id cup
+      | wnone => wnone
+
+-- First letter, then the bare length and the two q=0.d lengths.
+-- The prefix literal stays at the starts-with call so the compare length
+-- is a constant. Name;q=0.d is name+6. The two spaced forms are name+7.
+-- Length 13 is both Almond+7 and Aquavit;q=0.d.
+-- Length 9 is both Raspberry and Rum;q=0.d. The longer name is tried first.
+def take-c : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 5)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Cream") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 1) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 11)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Cream;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 1) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 12)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Cream; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 1) cup
+                | wfalse =>
+                    (match (starts-with s b"Cream ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 1) cup
+                      | wfalse => wnone))
+          | wfalse => (match (eqi (sliceLen s) (toU64 9)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Chocolate") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 10) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 15)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Chocolate;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 10) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 16)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Chocolate; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 10) cup
+                | wfalse =>
+                    (match (starts-with s b"Chocolate ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 10) cup
+                      | wfalse => wnone))
+          | wfalse => wnone))))))
+
+def take-h : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 13)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Half-and-half") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 2) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 19)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Half-and-half;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 2) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 20)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Half-and-half; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 2) cup
+                | wfalse =>
+                    (match (starts-with s b"Half-and-half ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 2) cup
+                      | wfalse => wnone))
+          | wfalse => wnone)))
+
+def take-w : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 6)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Whisky") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 11) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 12)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Whisky;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 11) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 13)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Whisky; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 11) cup
+                | wfalse =>
+                    (match (starts-with s b"Whisky ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 11) cup
+                      | wfalse => wnone))
+          | wfalse => (match (eqi (sliceLen s) (toU64 10)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Whole-milk") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 3) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 16)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Whole-milk;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 3) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 17)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Whole-milk; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 3) cup
+                | wfalse =>
+                    (match (starts-with s b"Whole-milk ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 3) cup
+                      | wfalse => wnone))
+          | wfalse => wnone))))))
+
+def take-p : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 9)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Part-Skim") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 4) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 15)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Part-Skim;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 4) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 16)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Part-Skim; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 4) cup
+                | wfalse =>
+                    (match (starts-with s b"Part-Skim ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 4) cup
+                      | wfalse => wnone))
+          | wfalse => wnone)))
+
+def take-s : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 4)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Skim") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 5) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 10)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Skim;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 5) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 11)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Skim; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 5) cup
+                | wfalse =>
+                    (match (starts-with s b"Skim ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 5) cup
+                      | wfalse => wnone))
+          | wfalse => wnone)))
+
+def take-n : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 9)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Non-Dairy") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 6) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 15)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Non-Dairy;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 6) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 16)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Non-Dairy; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 6) cup
+                | wfalse =>
+                    (match (starts-with s b"Non-Dairy ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 6) cup
+                      | wfalse => wnone))
+          | wfalse => wnone)))
+
+def take-v : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 7)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Vanilla") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 7) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 13)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Vanilla;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 7) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 14)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Vanilla; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 7) cup
+                | wfalse =>
+                    (match (starts-with s b"Vanilla ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 7) cup
+                      | wfalse => wnone))
+          | wfalse => wnone)))
+
+-- Almond lengths 6, 12, 13. Aquavit lengths 7, 13, 14. Both spellings of
+-- length 13 are checked: Aquavit;q=0.d, then Almond with a space.
+def take-a13 : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    match (starts-with s b"Aquavit;q=0.") motive (λ _ → Opt Cup4)
+      | wtrue => pour-last s (toU8 14) cup
+      | wfalse =>
+          (match (starts-with s b"Almond; q=0.") motive (λ _ → Opt Cup4)
+            | wtrue => pour-last s (toU8 8) cup
+            | wfalse =>
+                (match (starts-with s b"Almond ;q=0.") motive (λ _ → Opt Cup4)
+                  | wtrue => pour-last s (toU8 8) cup
+                  | wfalse => wnone))
+
+def take-a : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 6)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Almond") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 8) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 12)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Almond;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 8) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 7)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Aquavit") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 14) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 14)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Aquavit; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 14) cup
+                | wfalse =>
+                    (match (starts-with s b"Aquavit ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 14) cup
+                      | wfalse => wnone))
+          | wfalse => (match (eqi (sliceLen s) (toU64 13)) motive (λ _ → Opt Cup4)
+          | wtrue => take-a13 s cup
+          | wfalse => wnone)))))
+
+-- Raspberry lengths 9, 15, 16. Rum lengths 3, 9, 10.
+-- Length 9 tries Raspberry before Rum;q=0.d.
+def take-r9 : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    match (starts-with s b"Raspberry") motive (λ _ → Opt Cup4)
+      | wtrue => fast-push cup (toU8 9) (toU32 1000000)
+      | wfalse =>
+          (match (starts-with s b"Rum;q=0.") motive (λ _ → Opt Cup4)
+            | wtrue => pour-last s (toU8 12) cup
+            | wfalse => wnone)
+
+def take-r : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 3)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Rum") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 12) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 10)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Rum; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 12) cup
+                | wfalse =>
+                    (match (starts-with s b"Rum ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 12) cup
+                      | wfalse => wnone))
+          | wfalse => (match (eqi (sliceLen s) (toU64 15)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Raspberry;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 9) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 16)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Raspberry; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 9) cup
+                | wfalse =>
+                    (match (starts-with s b"Raspberry ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 9) cup
+                      | wfalse => wnone))
+          | wfalse => (match (eqi (sliceLen s) (toU64 9)) motive (λ _ → Opt Cup4)
+          | wtrue => take-r9 s cup
+          | wfalse => wnone)))))
+
+def take-k : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi (sliceLen s) (toU64 6)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Kahlua") motive (λ _ → Opt Cup4)
+                | wtrue => fast-push cup (toU8 13) (toU32 1000000)
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 12)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Kahlua;q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 13) cup
+                | wfalse => wnone)
+          | wfalse => (match (eqi (sliceLen s) (toU64 13)) motive (λ _ → Opt Cup4)
+          | wtrue => (match (starts-with s b"Kahlua; q=0.") motive (λ _ → Opt Cup4)
+                | wtrue => pour-last s (toU8 13) cup
+                | wfalse =>
+                    (match (starts-with s b"Kahlua ;q=0.") motive (λ _ → Opt Cup4)
+                      | wtrue => pour-last s (toU8 13) cup
+                      | wfalse => wnone))
+          | wfalse => wnone)))
+def quick-letter : run internal Π (+ b : U8) → Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ b : U8) → λ (+ s : Slice) → λ (+ cup : Cup4) →
+    (match (eqi b (toU8 67)) motive (λ _ → Opt Cup4)
+      | wtrue => take-c s cup
+      | wfalse => (match (eqi b (toU8 65)) motive (λ _ → Opt Cup4)
+      | wtrue => take-a s cup
+      | wfalse => (match (eqi b (toU8 82)) motive (λ _ → Opt Cup4)
+      | wtrue => take-r s cup
+      | wfalse => (match (eqi b (toU8 87)) motive (λ _ → Opt Cup4)
+      | wtrue => take-w s cup
+      | wfalse => (match (eqi b (toU8 72)) motive (λ _ → Opt Cup4)
+      | wtrue => take-h s cup
+      | wfalse => (match (eqi b (toU8 86)) motive (λ _ → Opt Cup4)
+      | wtrue => take-v s cup
+      | wfalse => (match (eqi b (toU8 83)) motive (λ _ → Opt Cup4)
+      | wtrue => take-s s cup
+      | wfalse => (match (eqi b (toU8 75)) motive (λ _ → Opt Cup4)
+      | wtrue => take-k s cup
+      | wfalse => (match (eqi b (toU8 78)) motive (λ _ → Opt Cup4)
+      | wtrue => take-n s cup
+      | wfalse => (match (eqi b (toU8 80)) motive (λ _ → Opt Cup4)
+      | wtrue => take-p s cup
+      | wfalse => wnone))))))))))
+
+def quick-core : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    match (sliceGet s (toU64 0)) motive (λ _ → Opt Cup4)
+      | wsome b => quick-letter b s cup
+      | wnone => wsome cup
+
+-- One trailing space is optional. A second trailing space stays on the
+-- general item parser, which trims the whole token.
+def quick-body : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    match (eqi (sliceLen s) (toU64 0)) motive (λ _ → Opt Cup4)
+      | wtrue => wsome cup
+      | wfalse =>
+          (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Opt Cup4)
+            | wsome b =>
+                (match (eqi b (toU8 32)) motive (λ _ → Opt Cup4)
+                  | wtrue =>
+                      (match (eqi (sliceLen s) (toU64 1)) motive (λ _ → Opt Cup4)
+                        | wtrue => wsome cup
+                        | wfalse => quick-core (slice s (toU64 0) (subi (sliceLen s) (toU64 1))) cup)
+                  | wfalse => quick-core s cup)
+            | wnone => wsome cup)
+
+-- One leading space is optional. A blank item leaves the cup unchanged.
+def quick-take : run internal Π (+ s : Slice) → Π (+ cup : Cup4) → Opt Cup4 :=
+  λ (+ s : Slice) → λ (+ cup : Cup4) →
+    match (sliceGet s (toU64 0)) motive (λ _ → Opt Cup4)
+      | wsome b =>
+          (match (eqi b (toU8 32)) motive (λ _ → Opt Cup4)
+            | wtrue =>
+                (match (eqi (sliceLen s) (toU64 1)) motive (λ _ → Opt Cup4)
+                  | wtrue => wsome cup
+                  | wfalse => quick-body (slice s (toU64 1) (subi (sliceLen s) (toU64 1))) cup)
+            | wfalse => quick-body s cup)
+      | wnone => wsome cup
+
 def fast-one : run internal Π (fuel : Nat) → Π (+ item : Slice) → Π (+ rest : Slice) → Π (+ c : Cup4) → Opt Cup4 :=
   λ (fuel : Nat) → λ (+ item : Slice) → λ (+ rest : Slice) → λ (+ c : Cup4) →
     match (eqi (sliceLen item) (toU64 0)) motive (λ _ → Opt Cup4)
       | wtrue => fast-items fuel rest c
-      | wfalse => fast-act fuel item rest c (act-of item)
+      | wfalse =>
+          (match (quick-take item c) motive (λ _ → Opt Cup4)
+            | wsome c1 => fast-items fuel rest c1
+            | wnone => fast-act fuel item rest c (act-of item))
+
+-- Two, three, and four poured additions are joined from the menu
+-- names. Safe is the cup's alcohol flag, already decided while pouring.
+def fast-brew-3 : run internal Π (+ n : U8) → Π (+ alc : WBool) → Π (+ c : Cup4) → Bytes :=
+  λ (+ n : U8) → λ (+ alc : WBool) → λ (+ c : Cup4) →
+    match (eqi n (toU8 3)) motive (λ _ → Bytes)
+      | wtrue => pack-3 alc (sort3 c)
+      | wfalse => pack-4 alc (sort4 c)
+
+def fast-brew-2 : run internal Π (+ n : U8) → Π (+ alc : WBool) → Π (+ c : Cup4) → Bytes :=
+  λ (+ n : U8) → λ (+ alc : WBool) → λ (+ c : Cup4) →
+    match (eqi n (toU8 2)) motive (λ _ → Bytes)
+      | wtrue => pack-2 alc (sort2 c)
+      | wfalse => fast-brew-3 n alc c
+
+
+-- One poured addition. Safe follows the menu id, so each answer is a
+-- constant and the response is not rebuilt with show-u64.
+def resp-one : run internal Π (+ id : U8) → Bytes :=
+  λ (+ id : U8) →
+    (match (eqi id (toU8 1)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 5\r\n\r\nCream"
+      | wfalse => (match (eqi id (toU8 2)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 13\r\n\r\nHalf-and-half"
+      | wfalse => (match (eqi id (toU8 3)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 10\r\n\r\nWhole-milk"
+      | wfalse => (match (eqi id (toU8 4)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 9\r\n\r\nPart-Skim"
+      | wfalse => (match (eqi id (toU8 5)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 4\r\n\r\nSkim"
+      | wfalse => (match (eqi id (toU8 6)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 9\r\n\r\nNon-Dairy"
+      | wfalse => (match (eqi id (toU8 7)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 7\r\n\r\nVanilla"
+      | wfalse => (match (eqi id (toU8 8)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 6\r\n\r\nAlmond"
+      | wfalse => (match (eqi id (toU8 9)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 9\r\n\r\nRaspberry"
+      | wfalse => (match (eqi id (toU8 10)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: if-user-awake\r\nContent-Length: 9\r\n\r\nChocolate"
+      | wfalse => (match (eqi id (toU8 11)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: no\r\nContent-Length: 6\r\n\r\nWhisky"
+      | wfalse => (match (eqi id (toU8 12)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: no\r\nContent-Length: 3\r\n\r\nRum"
+      | wfalse => (match (eqi id (toU8 13)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: no\r\nContent-Length: 6\r\n\r\nKahlua"
+      | wfalse => (match (eqi id (toU8 14)) motive (λ _ → Bytes)
+      | wtrue => b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSafe: no\r\nContent-Length: 7\r\n\r\nAquavit"
+      | wfalse => b""))))))))))))))
+
+def fast-brew-1 : run internal Π (+ n : U8) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ c : Cup4) → Bytes :=
+  λ (+ n : U8) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ c : Cup4) →
+    match (eqi n (toU8 1)) motive (λ _ → Bytes)
+      | wtrue => resp-one i0
+      | wfalse => fast-brew-2 n alc c
+
+def fast-brew-go : run internal Π (+ n : U8) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ c : Cup4) → Bytes :=
+  λ (+ n : U8) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ c : Cup4) →
+    match (eqi n (toU8 0)) motive (λ _ → Bytes)
+      | wtrue => resp-black
+      | wfalse => fast-brew-1 n alc i0 c
+
+def fast-brew : run internal Π (+ c : Cup4) → Bytes :=
+  λ (+ c : Cup4) →
+    match c motive (λ _ → Bytes)
+      | cup4 n _ alc i0 _ _ _ _ _ _ _ => fast-brew-go n alc i0 c
+
+def fast-answer : run internal Π (+ c : Cup4) → Π (+ body : Slice) → Bytes :=
+  λ (+ c : Cup4) → λ (+ body : Slice) →
+    match c motive (λ _ → Bytes)
+      | cup4 _ bad alc _ _ _ _ _ _ _ _ =>
+          (match bad motive (λ _ → Bytes)
+            | wtrue => resp-406
+            | wfalse =>
+                (match (sliceEq body b"stop") motive (λ _ → Bytes)
+                  | wtrue =>
+                      (match alc motive (λ _ → Bytes)
+                        | wtrue => resp-stopped-no
+                        | wfalse => resp-stopped-awake)
+                  | wfalse => fast-brew c))
+
+def fast-push-3 : run internal Π (+ n : U8) → Π (+ bad : WBool) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ q0 : U32) → Π (+ i1 : U8) → Π (+ q1 : U32) → Π (+ i2 : U8) → Π (+ q2 : U32) → Π (+ i3 : U8) → Π (+ q3 : U32) → Π (+ id : U8) → Π (+ q : U32) → Π (+ alc1 : WBool) → Opt Cup4 :=
+  λ (+ n : U8) → λ (+ bad : WBool) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ q0 : U32) → λ (+ i1 : U8) → λ (+ q1 : U32) → λ (+ i2 : U8) → λ (+ q2 : U32) → λ (+ i3 : U8) → λ (+ q3 : U32) → λ (+ id : U8) → λ (+ q : U32) → λ (+ alc1 : WBool) →
+    match (eqi n (toU8 3)) motive (λ _ → Opt Cup4)
+      | wtrue => wsome (cup4 (toU8 4) bad (or-bool alc alc1) i0 q0 i1 q1 i2 q2 id q)
+      | wfalse => wnone
+
+def fast-push-2 : run internal Π (+ n : U8) → Π (+ bad : WBool) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ q0 : U32) → Π (+ i1 : U8) → Π (+ q1 : U32) → Π (+ i2 : U8) → Π (+ q2 : U32) → Π (+ i3 : U8) → Π (+ q3 : U32) → Π (+ id : U8) → Π (+ q : U32) → Π (+ alc1 : WBool) → Opt Cup4 :=
+  λ (+ n : U8) → λ (+ bad : WBool) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ q0 : U32) → λ (+ i1 : U8) → λ (+ q1 : U32) → λ (+ i2 : U8) → λ (+ q2 : U32) → λ (+ i3 : U8) → λ (+ q3 : U32) → λ (+ id : U8) → λ (+ q : U32) → λ (+ alc1 : WBool) →
+    match (eqi n (toU8 2)) motive (λ _ → Opt Cup4)
+      | wtrue => wsome (cup4 (toU8 3) bad (or-bool alc alc1) i0 q0 i1 q1 id q i3 q3)
+      | wfalse => fast-push-3 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 id q alc1
+
+def fast-push-1 : run internal Π (+ n : U8) → Π (+ bad : WBool) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ q0 : U32) → Π (+ i1 : U8) → Π (+ q1 : U32) → Π (+ i2 : U8) → Π (+ q2 : U32) → Π (+ i3 : U8) → Π (+ q3 : U32) → Π (+ id : U8) → Π (+ q : U32) → Π (+ alc1 : WBool) → Opt Cup4 :=
+  λ (+ n : U8) → λ (+ bad : WBool) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ q0 : U32) → λ (+ i1 : U8) → λ (+ q1 : U32) → λ (+ i2 : U8) → λ (+ q2 : U32) → λ (+ i3 : U8) → λ (+ q3 : U32) → λ (+ id : U8) → λ (+ q : U32) → λ (+ alc1 : WBool) →
+    match (eqi n (toU8 1)) motive (λ _ → Opt Cup4)
+      | wtrue => wsome (cup4 (toU8 2) bad (or-bool alc alc1) i0 q0 id q i2 q2 i3 q3)
+      | wfalse => fast-push-2 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 id q alc1
+
+def fast-push-0 : run internal Π (+ n : U8) → Π (+ bad : WBool) → Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ q0 : U32) → Π (+ i1 : U8) → Π (+ q1 : U32) → Π (+ i2 : U8) → Π (+ q2 : U32) → Π (+ i3 : U8) → Π (+ q3 : U32) → Π (+ id : U8) → Π (+ q : U32) → Π (+ alc1 : WBool) → Opt Cup4 :=
+  λ (+ n : U8) → λ (+ bad : WBool) → λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ q0 : U32) → λ (+ i1 : U8) → λ (+ q1 : U32) → λ (+ i2 : U8) → λ (+ q2 : U32) → λ (+ i3 : U8) → λ (+ q3 : U32) → λ (+ id : U8) → λ (+ q : U32) → λ (+ alc1 : WBool) →
+    match (eqi n (toU8 0)) motive (λ _ → Opt Cup4)
+      | wtrue => wsome (cup4 (toU8 1) bad (or-bool alc alc1) id q i1 q1 i2 q2 i3 q3)
+      | wfalse => fast-push-1 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 id q alc1
+
+def fast-push : run internal Π (+ c : Cup4) → Π (+ id : U8) → Π (+ q : U32) → Opt Cup4 :=
+  λ (+ c : Cup4) → λ (+ id : U8) → λ (+ q : U32) →
+    match (eqi id (toU8 0)) motive (λ _ → Opt Cup4)
+      | wtrue => wsome (cup-mark-bad c)
+      | wfalse =>
+          (match (eqi q (toU32 0)) motive (λ _ → Opt Cup4)
+            | wtrue => wsome c
+            | wfalse =>
+                (match c motive (λ _ → Opt Cup4)
+                  | cup4 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 =>
+                      fast-push-0 n bad alc i0 q0 i1 q1 i2 q2 i3 q3 id q (is-alcohol id)))
 
 def fast-cup : run internal Π (+ s : Slice) → Opt Cup4 :=
   λ (+ s : Slice) → fast-items (toNat (sliceLen s)) s (cup-empty)
@@ -2296,7 +2766,4 @@ def reply-at : run Π (+ method : Slice) → Π (+ target : Slice) → Π (+ cty
   λ (+ method : Slice) → λ (+ target : Slice) → λ (+ ctype : Slice) → λ (+ aa : Slice) → λ (+ body : Slice) →
     match (narrow-pot target) motive (λ _ → Bytes)
       | wsome n => reply-at-pot n method ctype aa body
-      | wnone =>
-          (match (pot-of target) motive (λ _ → Bytes)
-            | wsome n => reply-at-pot n method ctype aa body
-            | wnone => bad-request)
+      | wnone => b""
