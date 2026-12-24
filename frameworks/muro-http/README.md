@@ -69,6 +69,9 @@ What the entry does:
 - Absolute-form request targets (`GET http://host/path HTTP/1.1`) are accepted on
   HTTP/1.1 and HTTP/1.0, as RFC 9112 §3.2.2 requires.
 
-Not implemented by muro-http today: HTTP/3, gRPC, WebSocket on the HTTP port in
-this entry, a Postgres client. The entry does not subscribe to the profiles
+Port 8080 also accepts WebSocket upgrades at `/ws` and echoes each text or
+binary message back as one frame with the same opcode. It holds up to 65536
+connections per worker and keeps an idle keep-alive connection for 120 s.
+
+Not implemented by muro-http today: HTTP/3, gRPC, a Postgres client. The entry does not subscribe to the profiles
 that need them.

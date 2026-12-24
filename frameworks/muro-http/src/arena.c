@@ -578,6 +578,15 @@ static int build_router(void) {
   return 0;
 }
 
+/* WebSocket echo: each complete text or binary message goes back as
+   one frame with the opcode and payload it arrived with. The host
+   answers Ping, Pong and Close itself. */
+static void ws_echo(int op, const uint8_t *data, size_t n, MuroHttpWsSend send, void *ws,
+                    void *user) {
+  (void)user;
+  if (send) (void)send(ws, op, data, n);
+}
+
 static int on_req(const MuroHttpRequest *req, MuroHttpResponse *resp, void *user) {
   (void)user;
   /* Absolute-form is already path and query. A target that still
@@ -744,6 +753,13 @@ static int run_listener(MuroHttpConfig cfg, int index) {
   cfg.name = NAME;
   cfg.transport = NULL;
   cfg.h2_prior_only = index == 2 ? 1 : 0;
+  /* Port 8080 (cleartext HTTP/1.1) serves the WebSocket echo at /ws
+     for the echo-ws profiles. The other listeners leave it off; a TLS
+     listener would ignore it anyway. */
+  if (index == 0) {
+    if (!cfg.ws_path) cfg.ws_path = "/ws";
+    cfg.ws_on_message = ws_echo;
+  }
   if (build_router() < 0) {
     muro_http_router_free(g_router);
     g_router = NULL;
@@ -841,7 +857,12 @@ int main(int argc, char **argv) {
   muro_http_config_init(&cfg);
   cfg.name = NAME;
   cfg.workers = 0;
-  cfg.max_conn = 1024;
+  /* Defaults for the held-connection profile (connections-1m): up to
+     65536 connections per worker, and an idle keep-alive connection is
+     kept for 120 s. MURO_HTTP_MAX_CONNECTIONS and MURO_HTTP_IDLE_MS,
+     read next, and the matching flags still override them. */
+  cfg.max_conn = 65536;
+  cfg.idle_ms = 120000;
   if (muro_http_config_env(&cfg) < 0) return 2;
   if (cfg.workers != 0) {
     for (i = 0; i < 4; i++) g_workers[i] = cfg.workers;
