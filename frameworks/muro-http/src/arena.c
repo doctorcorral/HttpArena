@@ -1,12 +1,13 @@
 /* arena.c: the HttpArena endpoint handler for the muro-http entry.
    Routes every benchmark endpoint: /baseline11, /baseline2, /pipeline,
-   /echo, /spec, /spec/headers, /json/{count} (json_arena.c) and the
-   /static files (static_serve.c). It also starts the four listeners and
-   their worker processes.
-   Copied unchanged from examples/arena/arena.c in murolang/muro-http at
+   /echo, /spec, /spec/headers, /json/{count} (json_arena.c),
+   POST /json?k= (json_post.c) and the /static files (static_serve.c).
+   It also starts the four listeners and their worker processes.
+   Based on examples/arena/arena.c in murolang/muro-http at
    commit e67f6cdd0fda3e36ec3369f33e1994d2a66c89d1 (MIT License,
    Copyright (c) 2026 Murolang; see LICENSE in this folder). It targets
-   the C host API of muro-http at that commit. */
+   the C host API of muro-http at that commit. json_post.c is compiled
+   into this file so the library makefile does not need another object. */
 #line 1
 /* One process for every HttpArena profile muro-http can serve.
    Four listeners, each its own muro_http_serve process group.
@@ -23,6 +24,7 @@
    which the host honours on HTTP/1.1 only. */
 
 #include "json_arena.h"
+#include "json_post.h"
 #include "static_serve.h"
 #include "host_tls.h"
 #include "muro_http.h"
@@ -153,9 +155,9 @@ static void usage(FILE *out) {
         "\n"
         "Routes on every port: GET, HEAD, and POST /baseline11 and\n"
         "/baseline2 (lenient decimal a+b, plus a POST body integer),\n"
-        "GET /pipeline, POST /echo, GET /json/{count}?m=, GET and HEAD\n"
-        "/static/<name>, /spec, and /spec/headers. This is the binary an\n"
-        "HttpArena entry runs.\n"
+        "GET /pipeline, POST /echo, GET /json/{count}?m=,\n"
+        "POST /json?k=, GET and HEAD /static/<name>, /spec, and\n"
+        "/spec/headers. This is the binary an HttpArena entry runs.\n"
         "\n"
         "GET /delay/{ms} answers 200 with ms as text/plain after ms\n"
         "milliseconds. ms is decimal digits, at most 600000; /delay/0\n"
@@ -504,6 +506,11 @@ static int h_spec_hdr(const MuroHttpRequest *req, MuroHttpResponse *resp, void *
   return spec_headers(req, resp);
 }
 
+static int h_json_post(const MuroHttpRequest *req, MuroHttpResponse *resp, void *user) {
+  (void)user;
+  return json_post_handle(req, resp);
+}
+
 static int h_json(const MuroHttpRequest *req, MuroHttpResponse *resp, void *user) {
   MuroHttpSlice sp;
   uint8_t dst[256];
@@ -565,6 +572,7 @@ static int build_router(void) {
     return -1;
   if (add_route(MURO_HTTP_GET, "/json/:count", h_json, 405, TEXT, "method\n") < 0) return -1;
   if (add_route(MURO_HTTP_GET, "/json", h_bad, 405, TEXT, "method\n") < 0) return -1;
+  if (add_route(MURO_HTTP_POST, "/json", h_json_post, 405, TEXT, "method\n") < 0) return -1;
   if (add_route(MURO_HTTP_GET, "/json/", h_bad, 405, TEXT, "method\n") < 0) return -1;
   if (add_route(MURO_HTTP_GET, "/json/*", h_bad, 405, TEXT, "method\n") < 0) return -1;
   if (add_route(MURO_HTTP_GET, "/delay/:ms", h_delay, 405, ALLOW_DELAY, "method\n") < 0) return -1;
@@ -1069,3 +1077,5 @@ int main(int argc, char **argv) {
   if (g_wake[1] >= 0) close(g_wake[1]);
   return rc;
 }
+
+#include "json_post.c"
