@@ -10,6 +10,7 @@
   "tests": [
     "baseline",
     "limited-conn",
+    "json",
     "json-comp",
     "json-tls",
     "8gbit",
