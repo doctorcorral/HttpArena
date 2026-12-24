@@ -3,7 +3,7 @@ defmodule HttpArena.Router do
 
   plug(:static)
   # Ahead of dispatch. Plug.Router wraps an exception from a route in
-  # Plug.Conn.WrapperError, and MuroPlug 0.3.0 answers a refused handshake
+  # Plug.Conn.WrapperError, and MuroPlug 0.3.1 answers a refused handshake
   # only when it sees the bare UpgradeError. From this plug the adapter
   # writes 400, or 426 when the version is not 13.
   plug(:websocket)

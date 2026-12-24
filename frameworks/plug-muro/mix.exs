@@ -20,7 +20,7 @@ defmodule HttpArena.MixProject do
 
   defp deps do
     [
-      {:muro_plug, "0.3.0"},
+      {:muro_plug, "0.3.1"},
       {:plug, "~> 1.16"},
       {:jason, "~> 1.4"},
       {:websock, "~> 0.5"}

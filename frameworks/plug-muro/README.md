@@ -5,7 +5,7 @@ Plug on the MuroPlug adapter, without Phoenix.
 ## Stack
 
 - **Language:** Elixir 1.20 on OTP 29
-- **Framework:** Plug with muro_plug 0.3.0
+- **Framework:** Plug with muro_plug 0.3.1
 - **Build:** `mix release`, `elixir:1.20-otp-29-slim` runtime
 
 ## Endpoints
