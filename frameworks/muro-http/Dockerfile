@@ -7,7 +7,7 @@ RUN apt-get -qq update && \
 # The muro-http library (books, emitted C in c/generated and the C host) at a
 # pinned commit. The generated C is committed, so the build needs a C compiler
 # and OpenSSL, not the muro compiler.
-ARG MURO_HTTP_REF=84ae50a0a1d74a3e29b8153ba491034e37959e35
+ARG MURO_HTTP_REF=c8cdb4fec86e9240f82de847e3892f8ed70eafe6
 RUN git init -q /src && cd /src && \
     git remote add origin https://github.com/murolang/muro-http.git && \
     git fetch -q --depth 1 origin ${MURO_HTTP_REF} && \
