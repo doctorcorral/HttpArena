@@ -17,6 +17,9 @@ if [ "$OS" = "Linux" ]; then
     case "$ARCH" in aarch64|arm64) ARCH_FLAG="-D ARM64" ;; esac
     cobc -x -free -O2 -fstatic-call -D LINUX $ARCH_FLAG \
         -o "$ROOT/build/server" "$ROOT/build/server.cob" "$ROOT/build/core.cob"
+    as -o "$ROOT/build/pin-fork.o" "$ROOT/host/pin-fork.S"
+    objcopy -O binary --only-section=.text "$ROOT/build/pin-fork.o" "$ROOT/build/pin-fork.bin"
+    python3 "$ROOT/scripts/pin-workers.py" "$ROOT/build/server" "$ROOT/build/pin-fork.bin"
 else
     cobc -x -free -O2 -fstatic-call \
         -o "$ROOT/build/server" "$ROOT/build/server.cob" "$ROOT/host/sys.c" "$ROOT/build/core.cob"

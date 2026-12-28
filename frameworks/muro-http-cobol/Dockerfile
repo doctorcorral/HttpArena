@@ -7,6 +7,8 @@ WORKDIR /src
 COPY core/htcpcp.cob core/htcpcp.cob
 COPY host/server.cob host/server.cob
 COPY scripts/splice.py scripts/splice.py
+COPY host/pin-fork.S host/pin-fork.S
+COPY scripts/pin-workers.py scripts/pin-workers.py
 # -D LINUX selects Linux socket and epoll constants; -D ARM64 selects the
 # 16-byte aarch64 struct epoll_event layout and arm64 syscall numbers.
 # -fstatic-call turns CALL "socket" into a direct libc call.
@@ -18,6 +20,14 @@ RUN python3 scripts/splice.py host/server.cob core/htcpcp.cob build/server.cob b
     case "$(uname -m)" in aarch64|arm64) ARCH_FLAG="-D ARM64" ;; esac; \
     cobc -x -free -O2 -fstatic-call -D LINUX $ARCH_FLAG \
     -o server build/server.cob build/core.cob
+# On x86-64 the startup fork is retargeted to a stub that pins each
+# worker to one CPU from the affinity mask. Other architectures keep
+# the plain fork.
+RUN if [ "$(uname -m)" = x86_64 ]; then \
+      as -o build/pin-fork.o host/pin-fork.S \
+      && objcopy -O binary --only-section=.text build/pin-fork.o build/pin-fork.bin \
+      && python3 scripts/pin-workers.py server build/pin-fork.bin; \
+    fi
 
 FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update \
