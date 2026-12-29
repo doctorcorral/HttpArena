@@ -315,6 +315,14 @@
       "response": true
     }
   },
+  "beast-baseline": {
+    "dir": "beast-baseline",
+    "description": "Minimal Boost.Beast HTTP/1.1 reference server on a single shared io_context with per-connection strand and C++20 coroutines. Control entry for isolating Beast/Asio cost from httplib on the same baseline11 workload.",
+    "repo": "",
+    "type": "experimental",
+    "engine": "Boost.Asio / Boost.Beast",
+    "mode": "standard"
+  },
   "beskar-websocket": {
     "dir": "beskar-websocket",
     "description": "High-performance WebSocket echo server built with Beskar.Networking.",
@@ -2034,7 +2042,7 @@
   },
   "muro-http-cobol": {
     "dir": "muro-http-cobol",
-    "description": "HTCPCP coffee pot whose RFC 2324 decisions are a Muro book emitted to COBOL. GnuCOBOL 3.2 listens on 0.0.0.0:8080 with one process per CPU, SO_REUSEPORT, and an epoll loop. Each response is computed from that request.",
+    "description": "Pure COBOL HTCPCP coffee pot compiled with GnuCOBOL 3.2, accompanied by a checked Muro specification emitted to COBOL. Listens on 0.0.0.0:8080 with one pinned process per allowed CPU, SO_REUSEPORT, and an epoll loop. Every response is computed at runtime from its request.",
     "repo": "",
     "type": "emerging",
     "engine": ""

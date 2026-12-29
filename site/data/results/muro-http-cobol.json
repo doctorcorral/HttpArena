@@ -4,20 +4,20 @@
     "htcpcp-4096": {
       "framework": "muro-http-cobol",
       "language": "COBOL",
-      "rps": 2037881,
-      "avg_latency": "2.00ms",
-      "p99_latency": "68.00ms",
-      "cpu": "3406.8%",
+      "rps": 2105868,
+      "avg_latency": "1.94ms",
+      "p99_latency": "63.80ms",
+      "cpu": "3390.2%",
       "memory": "41MiB",
       "connections": 4096,
       "threads": 96,
       "duration": "10s",
       "pipeline": 1,
-      "bandwidth": "212.89MB/s",
-      "reconnects": 816226,
-      "status_2xx": 15283311,
+      "bandwidth": "219.99MB/s",
+      "reconnects": 842437,
+      "status_2xx": 15794856,
       "status_3xx": 0,
-      "status_4xx": 5095502,
+      "status_4xx": 5263829,
       "status_5xx": 0
     }
   }
