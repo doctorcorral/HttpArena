@@ -649,19 +649,29 @@ EVENT-LOOP.
                     MOVE "I" TO F-STATE
                     MOVE "N" TO F-CLOSE F-KEEP F-HTTP10 F-BAD-CL F-RL-DONE
                     MOVE "Y" TO F-USE-FRAMED
-                    MOVE ZERO TO F-AA-COUNT F-M-LEN F-T-POS F-T-LEN
-                                 F-CT-POS F-CT-LEN F-AA-POS F-AA-LEN
+                    MOVE ZERO TO F-AA-COUNT F-M-LEN F-T-LEN
+                                 F-CT-LEN F-AA-POS F-AA-LEN
+                    MOVE RPOS TO F-T-POS F-CT-POS
                     MOVE C-NEG-ONE TO F-CLEN
                     MOVE RPOS TO P
                     *> 1. Generic HTTP/1.1 request line: METHOD SP TARGET SP VERSION CRLF.
-                    PERFORM UNTIL RBUF(P:1) <= " "
-                                  OR RBUF(P + 1:1) <= " "
-                                  OR RBUF(P + 2:1) <= " "
-                                  OR RBUF(P + 3:1) <= " "
+                    PERFORM FOREVER
+                        IF RBUF(P:1) <= " "
+                            EXIT PERFORM
+                        END-IF
+                        IF RBUF(P + 1:1) <= " "
+                            ADD 1 TO P
+                            EXIT PERFORM
+                        END-IF
+                        IF RBUF(P + 2:1) <= " "
+                            ADD 2 TO P
+                            EXIT PERFORM
+                        END-IF
+                        IF RBUF(P + 3:1) <= " "
+                            ADD 3 TO P
+                            EXIT PERFORM
+                        END-IF
                         ADD 4 TO P
-                    END-PERFORM
-                    PERFORM UNTIL RBUF(P:1) <= " "
-                        ADD 1 TO P
                     END-PERFORM
                     IF P > RLEN
                         PERFORM CHECK-HEAD-LIMIT
@@ -689,15 +699,45 @@ EVENT-LOOP.
                     END-IF
                     IF F-RL-DONE = "N"
                         MOVE P TO F-T-POS
-                        PERFORM UNTIL RBUF(P:1) <= " "
-                                      OR RBUF(P + 1:1) <= " "
-                                      OR RBUF(P + 2:1) <= " "
-                                      OR RBUF(P + 3:1) <= " "
-                            ADD 4 TO P
+                        PERFORM FOREVER
+                            IF RBUF(P:1) <= " "
+                                EXIT PERFORM
+                            END-IF
+                            IF RBUF(P + 1:1) <= " "
+                                ADD 1 TO P
+                                EXIT PERFORM
+                            END-IF
+                            IF RBUF(P + 2:1) <= " "
+                                ADD 2 TO P
+                                EXIT PERFORM
+                            END-IF
+                            IF RBUF(P + 3:1) <= " "
+                                ADD 3 TO P
+                                EXIT PERFORM
+                            END-IF
+                            IF RBUF(P + 4:1) <= " "
+                                ADD 4 TO P
+                                EXIT PERFORM
+                            END-IF
+                            IF RBUF(P + 5:1) <= " "
+                                ADD 5 TO P
+                                EXIT PERFORM
+                            END-IF
+                            IF RBUF(P + 6:1) <= " "
+                                ADD 6 TO P
+                                EXIT PERFORM
+                            END-IF
+                            IF RBUF(P + 7:1) <= " "
+                                ADD 7 TO P
+                                EXIT PERFORM
+                            END-IF
+                            ADD 8 TO P
                         END-PERFORM
-                        PERFORM UNTIL RBUF(P:1) = " " OR RBUF(P:1) = X"0A"
-                            ADD 1 TO P
-                        END-PERFORM
+                        IF RBUF(P:1) NOT = " " AND RBUF(P:1) NOT = X"0A"
+                            PERFORM UNTIL RBUF(P:1) = " " OR RBUF(P:1) = X"0A"
+                                ADD 1 TO P
+                            END-PERFORM
+                        END-IF
                         IF P > RLEN
                             PERFORM CHECK-HEAD-LIMIT
                         ELSE
@@ -791,14 +831,39 @@ EVENT-LOOP.
                                                 ADD 1 TO P
                                             END-IF
                                             MOVE P TO F-CT-POS
-                                            PERFORM UNTIL RBUF(P:1) = X"0A" OR RBUF(P + 1:1) = X"0A"
-                                                          OR RBUF(P + 2:1) = X"0A" OR RBUF(P + 3:1) = X"0A"
-                                                          OR RBUF(P + 4:1) = X"0A" OR RBUF(P + 5:1) = X"0A"
-                                                          OR RBUF(P + 6:1) = X"0A" OR RBUF(P + 7:1) = X"0A"
+                                            PERFORM FOREVER
+                                                IF RBUF(P:1) = X"0A"
+                                                    EXIT PERFORM
+                                                END-IF
+                                                IF RBUF(P + 1:1) = X"0A"
+                                                    ADD 1 TO P
+                                                    EXIT PERFORM
+                                                END-IF
+                                                IF RBUF(P + 2:1) = X"0A"
+                                                    ADD 2 TO P
+                                                    EXIT PERFORM
+                                                END-IF
+                                                IF RBUF(P + 3:1) = X"0A"
+                                                    ADD 3 TO P
+                                                    EXIT PERFORM
+                                                END-IF
+                                                IF RBUF(P + 4:1) = X"0A"
+                                                    ADD 4 TO P
+                                                    EXIT PERFORM
+                                                END-IF
+                                                IF RBUF(P + 5:1) = X"0A"
+                                                    ADD 5 TO P
+                                                    EXIT PERFORM
+                                                END-IF
+                                                IF RBUF(P + 6:1) = X"0A"
+                                                    ADD 6 TO P
+                                                    EXIT PERFORM
+                                                END-IF
+                                                IF RBUF(P + 7:1) = X"0A"
+                                                    ADD 7 TO P
+                                                    EXIT PERFORM
+                                                END-IF
                                                 ADD 8 TO P
-                                            END-PERFORM
-                                            PERFORM UNTIL RBUF(P:1) = X"0A"
-                                                ADD 1 TO P
                                             END-PERFORM
                                             MOVE P TO F-CT-LEN
                                             IF P > F-CT-POS AND RBUF(P - 1:1) = X"0D"
@@ -868,14 +933,39 @@ EVENT-LOOP.
                                         END-IF
                                         ADD 1 TO F-AA-COUNT
                                         MOVE P TO F-AA-POS
-                                        PERFORM UNTIL RBUF(P:1) = X"0A" OR RBUF(P + 1:1) = X"0A"
-                                                      OR RBUF(P + 2:1) = X"0A" OR RBUF(P + 3:1) = X"0A"
-                                                      OR RBUF(P + 4:1) = X"0A" OR RBUF(P + 5:1) = X"0A"
-                                                      OR RBUF(P + 6:1) = X"0A" OR RBUF(P + 7:1) = X"0A"
+                                        PERFORM FOREVER
+                                            IF RBUF(P:1) = X"0A"
+                                                EXIT PERFORM
+                                            END-IF
+                                            IF RBUF(P + 1:1) = X"0A"
+                                                ADD 1 TO P
+                                                EXIT PERFORM
+                                            END-IF
+                                            IF RBUF(P + 2:1) = X"0A"
+                                                ADD 2 TO P
+                                                EXIT PERFORM
+                                            END-IF
+                                            IF RBUF(P + 3:1) = X"0A"
+                                                ADD 3 TO P
+                                                EXIT PERFORM
+                                            END-IF
+                                            IF RBUF(P + 4:1) = X"0A"
+                                                ADD 4 TO P
+                                                EXIT PERFORM
+                                            END-IF
+                                            IF RBUF(P + 5:1) = X"0A"
+                                                ADD 5 TO P
+                                                EXIT PERFORM
+                                            END-IF
+                                            IF RBUF(P + 6:1) = X"0A"
+                                                ADD 6 TO P
+                                                EXIT PERFORM
+                                            END-IF
+                                            IF RBUF(P + 7:1) = X"0A"
+                                                ADD 7 TO P
+                                                EXIT PERFORM
+                                            END-IF
                                             ADD 8 TO P
-                                        END-PERFORM
-                                        PERFORM UNTIL RBUF(P:1) = X"0A"
-                                            ADD 1 TO P
                                         END-PERFORM
                                         MOVE P TO F-AA-LEN
                                         IF P > F-AA-POS AND RBUF(P - 1:1) = X"0D"
@@ -917,14 +1007,39 @@ EVENT-LOOP.
                                 WHEN OTHER
                                     *> Skip any other header (Host, User-Agent, X-*, etc.) uniformly.
                                     ADD 1 TO P
-                                    PERFORM UNTIL RBUF(P:1) = X"0A" OR RBUF(P + 1:1) = X"0A"
-                                                  OR RBUF(P + 2:1) = X"0A" OR RBUF(P + 3:1) = X"0A"
-                                                  OR RBUF(P + 4:1) = X"0A" OR RBUF(P + 5:1) = X"0A"
-                                                  OR RBUF(P + 6:1) = X"0A" OR RBUF(P + 7:1) = X"0A"
+                                    PERFORM FOREVER
+                                        IF RBUF(P:1) = X"0A"
+                                            EXIT PERFORM
+                                        END-IF
+                                        IF RBUF(P + 1:1) = X"0A"
+                                            ADD 1 TO P
+                                            EXIT PERFORM
+                                        END-IF
+                                        IF RBUF(P + 2:1) = X"0A"
+                                            ADD 2 TO P
+                                            EXIT PERFORM
+                                        END-IF
+                                        IF RBUF(P + 3:1) = X"0A"
+                                            ADD 3 TO P
+                                            EXIT PERFORM
+                                        END-IF
+                                        IF RBUF(P + 4:1) = X"0A"
+                                            ADD 4 TO P
+                                            EXIT PERFORM
+                                        END-IF
+                                        IF RBUF(P + 5:1) = X"0A"
+                                            ADD 5 TO P
+                                            EXIT PERFORM
+                                        END-IF
+                                        IF RBUF(P + 6:1) = X"0A"
+                                            ADD 6 TO P
+                                            EXIT PERFORM
+                                        END-IF
+                                        IF RBUF(P + 7:1) = X"0A"
+                                            ADD 7 TO P
+                                            EXIT PERFORM
+                                        END-IF
                                         ADD 8 TO P
-                                    END-PERFORM
-                                    PERFORM UNTIL RBUF(P:1) = X"0A"
-                                        ADD 1 TO P
                                     END-PERFORM
                                     ADD 1 TO P
                             END-EVALUATE
@@ -963,28 +1078,22 @@ EVENT-LOOP.
                     *> RBUF has 64 bytes of trailing slack past RBUF-CAP.
                     IF F-USE-FRAMED = "Y" AND F-AA-COUNT <= 1
                         MOVE F-M-LEN-U TO AT-METHOD-L
-                        IF F-M-LEN > 0
-                            IF F-M-LEN <= 8
-                                MOVE RBUF(RPOS:8) TO AT-METHOD-B(1:8)
-                            ELSE
-                                MOVE RBUF(RPOS:F-M-LEN) TO AT-METHOD-B(1:F-M-LEN)
-                            END-IF
+                        IF F-M-LEN <= 8
+                            MOVE RBUF(RPOS:8) TO AT-METHOD-B(1:8)
+                        ELSE
+                            MOVE RBUF(RPOS:F-M-LEN) TO AT-METHOD-B(1:F-M-LEN)
                         END-IF
                         MOVE F-T-LEN-U TO AT-TGT-L
-                        IF F-T-LEN > 0
-                            IF F-T-LEN <= 64
-                                MOVE RBUF(F-T-POS:64) TO AT-TGT-B(1:64)
-                            ELSE
-                                MOVE RBUF(F-T-POS:F-T-LEN) TO AT-TGT-B(1:F-T-LEN)
-                            END-IF
+                        IF F-T-LEN <= 64
+                            MOVE RBUF(F-T-POS:64) TO AT-TGT-B(1:64)
+                        ELSE
+                            MOVE RBUF(F-T-POS:F-T-LEN) TO AT-TGT-B(1:F-T-LEN)
                         END-IF
                         MOVE F-CT-LEN-U TO AT-CT-L
-                        IF F-CT-LEN > 0
-                            IF F-CT-LEN <= 32
-                                MOVE RBUF(F-CT-POS:32) TO AT-CT-B(1:32)
-                            ELSE
-                                MOVE RBUF(F-CT-POS:F-CT-LEN) TO AT-CT-B(1:F-CT-LEN)
-                            END-IF
+                        IF F-CT-LEN <= 32
+                            MOVE RBUF(F-CT-POS:32) TO AT-CT-B(1:32)
+                        ELSE
+                            MOVE RBUF(F-CT-POS:F-CT-LEN) TO AT-CT-B(1:F-CT-LEN)
                         END-IF
                         MOVE F-AA-LEN-U TO AT-AA-L
                         IF F-AA-LEN > 0
@@ -995,12 +1104,10 @@ EVENT-LOOP.
                             END-IF
                         END-IF
                         MOVE F-CLEN-U TO AT-BODY-L
-                        IF F-CLEN > 0
-                            IF F-CLEN <= 8
-                                MOVE RBUF(P:8) TO AT-BODY-B(1:8)
-                            ELSE
-                                MOVE RBUF(P:F-CLEN) TO AT-BODY-B(1:F-CLEN)
-                            END-IF
+                        IF F-CLEN <= 8
+                            MOVE RBUF(P:8) TO AT-BODY-B(1:8)
+                        ELSE
+                            MOVE RBUF(P:F-CLEN) TO AT-BODY-B(1:F-CLEN)
                         END-IF
                         CALL "REPLY-AT" USING BY REFERENCE
                             AT-METHOD AT-TGT AT-CT AT-AA AT-BODY RSP
