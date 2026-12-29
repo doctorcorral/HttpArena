@@ -18,7 +18,7 @@ RUN ARCH_FLAG=""; \
     CC_FLAGS=""; \
     case "$(uname -m)" in \
         aarch64|arm64) ARCH_FLAG="-D ARM64" ;; \
-        x86_64|amd64) CC_FLAGS="-march=x86-64-v2 -fno-plt" ;; \
+        x86_64|amd64) CC_FLAGS="-march=x86-64-v2 -mtune=znver2 -fno-plt" ;; \
     esac; \
     mkdir -p build/pgo \
  && cobc -x -free -O3 -fstatic-call -D LINUX $ARCH_FLAG \

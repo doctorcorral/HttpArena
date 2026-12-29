@@ -10,7 +10,7 @@ if [ "$OS" = "Linux" ]; then
     CC_FLAGS=""
     case "$ARCH" in
         aarch64|arm64) ARCH_FLAG="-D ARM64" ;;
-        x86_64|amd64) CC_FLAGS="-march=x86-64-v2 -fno-plt" ;;
+        x86_64|amd64) CC_FLAGS="-march=x86-64-v2 -mtune=znver2 -fno-plt" ;;
     esac
     PGO_DIR="$ROOT/build/pgo"
     rm -rf "$PGO_DIR"

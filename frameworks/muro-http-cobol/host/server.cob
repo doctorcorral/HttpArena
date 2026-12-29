@@ -823,16 +823,25 @@ EVENT-LOOP.
                                                     ADD 3 TO P
                                                     IF P <= RLEN-END
                                                         IF F-CLEN >= 0 AND F-CLEN NOT = NUM-VAL
-                                                            MOVE "Y" TO F-BAD-CL
+                                                            MOVE "B" TO F-STATE
+                                                            EXIT PERFORM
                                                         ELSE
                                                             MOVE NUM-VAL TO F-CLEN
                                                         END-IF
                                                     END-IF
                                                 ELSE
                                                     PERFORM PARSE-CL-VAL-SLOW
+                                                    IF F-BAD-CL = "Y"
+                                                        MOVE "B" TO F-STATE
+                                                        EXIT PERFORM
+                                                    END-IF
                                                 END-IF
                                             ELSE
                                                 PERFORM PARSE-HEADER-CI
+                                                IF F-BAD-CL = "Y"
+                                                    MOVE "B" TO F-STATE
+                                                    EXIT PERFORM
+                                                END-IF
                                             END-IF
                                         END-IF
                                     ELSE
@@ -843,6 +852,10 @@ EVENT-LOOP.
                                             PERFORM PARSE-CONN-VAL
                                         ELSE
                                             PERFORM PARSE-HEADER-CI
+                                            IF F-BAD-CL = "Y"
+                                                MOVE "B" TO F-STATE
+                                                EXIT PERFORM
+                                            END-IF
                                         END-IF
                                     END-IF
                                 WHEN "A"
@@ -872,15 +885,35 @@ EVENT-LOOP.
                                         ADD 1 TO P
                                     ELSE
                                         PERFORM PARSE-HEADER-CI
+                                        IF F-BAD-CL = "Y"
+                                            MOVE "B" TO F-STATE
+                                            EXIT PERFORM
+                                        END-IF
                                     END-IF
                                 WHEN "c"
                                     PERFORM PARSE-HEADER-CI
+                                    IF F-BAD-CL = "Y"
+                                        MOVE "B" TO F-STATE
+                                        EXIT PERFORM
+                                    END-IF
                                 WHEN "a"
                                     PERFORM PARSE-HEADER-CI
+                                    IF F-BAD-CL = "Y"
+                                        MOVE "B" TO F-STATE
+                                        EXIT PERFORM
+                                    END-IF
                                 WHEN " "
                                     PERFORM PARSE-HEADER-CI
+                                    IF F-BAD-CL = "Y"
+                                        MOVE "B" TO F-STATE
+                                        EXIT PERFORM
+                                    END-IF
                                 WHEN X"09"
                                     PERFORM PARSE-HEADER-CI
+                                    IF F-BAD-CL = "Y"
+                                        MOVE "B" TO F-STATE
+                                        EXIT PERFORM
+                                    END-IF
                                 WHEN OTHER
                                     *> Skip any other header (Host, User-Agent, X-*, etc.) uniformly.
                                     ADD 1 TO P
@@ -895,14 +928,6 @@ EVENT-LOOP.
                                     END-PERFORM
                                     ADD 1 TO P
                             END-EVALUATE
-                            IF F-BAD-CL = "Y"
-                                MOVE "B" TO F-STATE
-                                EXIT PERFORM
-                            END-IF
-                            IF P > RLEN-END
-                                PERFORM CHECK-HEAD-LIMIT
-                                EXIT PERFORM
-                            END-IF
                         END-PERFORM
                     END-IF
                     IF F-STATE = "I"

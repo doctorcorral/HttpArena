@@ -28,37 +28,52 @@ data DigitKind : Type where
   dk-zero : DigitKind
   dk-pos : DigitKind
 
+data MenuHit : Type where
+  mh-none : MenuHit
+  mh-ok : Π (+ nm : Bytes) → Π (+ ln : U8) → Π (+ alc : WBool) → MenuHit
+
 data Item : Type where
   item-empty : Item
   item-bad : Item
   item-zero : Item
-  item-pour : Π (+ id : U8) → Π (+ q : U32) → Π (+ alc : WBool) → Item
+  item-pour : Π (+ nm : Bytes) → Π (+ ln : U8) → Π (+ q : U32) → Π (+ alc : WBool) → Item
 
 data SpPair : Type where
   sp-pair : Π (+ hd : Slice) → Π (+ tl : Slice) → SpPair
 
--- Compact 24-byte result for 0..4 poured additions (zero arena allocations
--- inside parse-adds4; spills to 16-slot Adds only on cr-overflow).
+-- Compact result for 0..4 poured additions (zero arena allocations inside
+-- parse-adds4; carries matched Bytes views and U8 lengths directly so
+-- emit-ok-1..4 need zero menu-name / menu-len lookups; spills to 16-slot
+-- Adds only on cr-overflow).
 data CupRes : Type where
   cr-bad : CupRes
   cr-overflow : CupRes
   cr-small :
     Π (+ n : U8) → Π (+ alc : WBool) →
-    Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ i3 : U8) →
+    Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) → Π (+ n3 : Bytes) →
+    Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) → Π (+ l3 : U8) →
     Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) → Π (+ q3 : U32) →
     CupRes
 
--- Small records for sorting 3 or 4 poured additions without touching the
+-- Small records for sorting 2, 3, or 4 poured additions without touching the
 -- 16-slot Adds record.
+data Cup2 : Type where
+  cup2 :
+    Π (+ n0 : Bytes) → Π (+ n1 : Bytes) →
+    Π (+ l0 : U8) → Π (+ l1 : U8) →
+    Cup2
+
 data Cup3 : Type where
   cup3 :
-    Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) →
+    Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) →
+    Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) →
     Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) →
     Cup3
 
 data Cup4 : Type where
   cup4 :
-    Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ i3 : U8) →
+    Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) → Π (+ n3 : Bytes) →
+    Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) → Π (+ l3 : U8) →
     Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) → Π (+ q3 : U32) →
     Cup4
 
@@ -103,11 +118,14 @@ data Adds : Type where
     Π (+ q15 : U32) →
     Adds
 
-data TwoD32 : Type where
-  twod32 : Π (+ hi : Bytes) → Π (+ lo : U32) → TwoD32
+data TwoD8 : Type where
+  twod8 : Π (+ hi : Bytes) → Π (+ lo : U8) → TwoD8
 
-data TwoD64 : Type where
-  twod64 : Π (+ hi : Bytes) → Π (+ lo : U64) → TwoD64
+data Cl2 : Type where
+  cl2 : Π (+ hi : Bytes) → Π (+ lo : Bytes) → Cl2
+
+data Cl3 : Type where
+  cl3 : Π (+ d2 : Bytes) → Π (+ d1 : Bytes) → Π (+ d0 : Bytes) → Cl3
 
 data LineKind : Type where
   lk-blank : LineKind
@@ -118,70 +136,65 @@ data LineKind : Type where
   lk-a : LineKind
   lk-any : LineKind
 
--- Balanced binary tree for a single ASCII decimal digit (0..9), U32 version.
-def dec-digit-u32 : run internal Π (+ d : U32) → Bytes :=
-  λ (+ d : U32) →
-    match (lti d (toU32 5)) motive (λ _ → Bytes)
+-- Direct U8 decimal formatting (0..99) returning two 1-byte literal views
+-- (hi is b"" when n < 10) for zero-copy flattening into bytesCat. Keeping
+-- the ones-digit tree inside split-cl-u8 ensures split-cl-u8-raw (cnt=1)
+-- inlines into split-cl-u8 and prevents split-cl-u8 from splitting into two
+-- nested PERFORM paragraphs at emit-ok-1..4 call sites.
+def split-cl-u8-raw : run internal Π (+ n : U8) → TwoD8 :=
+  λ (+ n : U8) →
+    match (lti n (toU8 50)) motive (λ _ → TwoD8)
       | wtrue =>
-          (match (lti d (toU32 2)) motive (λ _ → Bytes)
+          (match (lti n (toU8 20)) motive (λ _ → TwoD8)
             | wtrue =>
-                (match (eqi d (toU32 0)) motive (λ _ → Bytes) | wtrue => b"0" | wfalse => b"1")
+                (match (lti n (toU8 10)) motive (λ _ → TwoD8)
+                  | wtrue => twod8 b"" n
+                  | wfalse => twod8 b"1" (subi n (toU8 10)))
             | wfalse =>
-                (match (eqi d (toU32 2)) motive (λ _ → Bytes)
-                  | wtrue => b"2"
+                (match (lti n (toU8 30)) motive (λ _ → TwoD8)
+                  | wtrue => twod8 b"2" (subi n (toU8 20))
                   | wfalse =>
-                      (match (eqi d (toU32 3)) motive (λ _ → Bytes) | wtrue => b"3" | wfalse => b"4")))
+                      (match (lti n (toU8 40)) motive (λ _ → TwoD8)
+                        | wtrue => twod8 b"3" (subi n (toU8 30))
+                        | wfalse => twod8 b"4" (subi n (toU8 40)))))
       | wfalse =>
-          (match (lti d (toU32 7)) motive (λ _ → Bytes)
+          (match (lti n (toU8 70)) motive (λ _ → TwoD8)
             | wtrue =>
-                (match (eqi d (toU32 5)) motive (λ _ → Bytes) | wtrue => b"5" | wfalse => b"6")
+                (match (lti n (toU8 60)) motive (λ _ → TwoD8)
+                  | wtrue => twod8 b"5" (subi n (toU8 50))
+                  | wfalse => twod8 b"6" (subi n (toU8 60)))
             | wfalse =>
-                (match (eqi d (toU32 7)) motive (λ _ → Bytes)
-                  | wtrue => b"7"
+                (match (lti n (toU8 80)) motive (λ _ → TwoD8)
+                  | wtrue => twod8 b"7" (subi n (toU8 70))
                   | wfalse =>
-                      (match (eqi d (toU32 8)) motive (λ _ → Bytes) | wtrue => b"8" | wfalse => b"9")))
+                      (match (lti n (toU8 90)) motive (λ _ → TwoD8)
+                        | wtrue => twod8 b"8" (subi n (toU8 80))
+                        | wfalse => twod8 b"9" (subi n (toU8 90)))))
 
--- Compact two-digit decimal split (0..99) using a single bytesCat (keeps L1I tiny).
-def split-2digit-u32 : run internal Π (+ n : U32) → TwoD32 :=
-  λ (+ n : U32) →
-    match (lti n (toU32 50)) motive (λ _ → TwoD32)
-      | wtrue =>
-          (match (lti n (toU32 20)) motive (λ _ → TwoD32)
-            | wtrue =>
-                (match (lti n (toU32 10)) motive (λ _ → TwoD32)
-                  | wtrue => twod32 b"0" n
-                  | wfalse => twod32 b"1" (subi n (toU32 10)))
-            | wfalse =>
-                (match (lti n (toU32 30)) motive (λ _ → TwoD32)
-                  | wtrue => twod32 b"2" (subi n (toU32 20))
-                  | wfalse =>
-                      (match (lti n (toU32 40)) motive (λ _ → TwoD32)
-                        | wtrue => twod32 b"3" (subi n (toU32 30))
-                        | wfalse => twod32 b"4" (subi n (toU32 40)))))
-      | wfalse =>
-          (match (lti n (toU32 70)) motive (λ _ → TwoD32)
-            | wtrue =>
-                (match (lti n (toU32 60)) motive (λ _ → TwoD32)
-                  | wtrue => twod32 b"5" (subi n (toU32 50))
-                  | wfalse => twod32 b"6" (subi n (toU32 60)))
-            | wfalse =>
-                (match (lti n (toU32 80)) motive (λ _ → TwoD32)
-                  | wtrue => twod32 b"7" (subi n (toU32 70))
-                  | wfalse =>
-                      (match (lti n (toU32 90)) motive (λ _ → TwoD32)
-                        | wtrue => twod32 b"8" (subi n (toU32 80))
-                        | wfalse => twod32 b"9" (subi n (toU32 90)))))
-
-def show-2digit-u32 : run internal Π (+ n : U32) → Bytes :=
-  λ (+ n : U32) →
-    match (split-2digit-u32 n) motive (λ _ → Bytes)
-      | twod32 hi lo => bytesCat hi (dec-digit-u32 lo)
-
-def show-u32 : run internal Π (+ n : U32) → Bytes :=
-  λ (+ n : U32) →
-    match (lti n (toU32 10)) motive (λ _ → Bytes)
-      | wtrue => dec-digit-u32 n
-      | wfalse => show-2digit-u32 n
+def split-cl-u8 : run internal Π (+ n : U8) → Cl2 :=
+  λ (+ n : U8) →
+    match (split-cl-u8-raw n) motive (λ _ → Cl2)
+      | twod8 hi d =>
+          cl2 hi
+            (match (lti d (toU8 5)) motive (λ _ → Bytes)
+              | wtrue =>
+                  (match (lti d (toU8 2)) motive (λ _ → Bytes)
+                    | wtrue =>
+                        (match (eqi d (toU8 0)) motive (λ _ → Bytes) | wtrue => b"0" | wfalse => b"1")
+                    | wfalse =>
+                        (match (eqi d (toU8 2)) motive (λ _ → Bytes)
+                          | wtrue => b"2"
+                          | wfalse =>
+                              (match (eqi d (toU8 3)) motive (λ _ → Bytes) | wtrue => b"3" | wfalse => b"4")))
+              | wfalse =>
+                  (match (lti d (toU8 7)) motive (λ _ → Bytes)
+                    | wtrue =>
+                        (match (eqi d (toU8 5)) motive (λ _ → Bytes) | wtrue => b"5" | wfalse => b"6")
+                    | wfalse =>
+                        (match (eqi d (toU8 7)) motive (λ _ → Bytes)
+                          | wtrue => b"7"
+                          | wfalse =>
+                              (match (eqi d (toU8 8)) motive (λ _ → Bytes) | wtrue => b"8" | wfalse => b"9"))))
 
 -- Balanced binary tree for a single ASCII decimal digit (0..9), U64 version.
 def dec-digit : run internal Π (+ d : U64) → Bytes :=
@@ -206,46 +219,41 @@ def dec-digit : run internal Π (+ d : U64) → Bytes :=
                   | wfalse =>
                       (match (eqi d (toU64 8)) motive (λ _ → Bytes) | wtrue => b"8" | wfalse => b"9")))
 
--- Compact two-digit decimal split (0..99) in U64 using a single bytesCat.
-def split-2digit : run internal Π (+ n : U64) → TwoD64 :=
+-- Two-digit decimal split (0..99) in U64 returning literal digit views directly.
+def split-2digit-cl : run internal Π (+ n : U64) → Cl2 :=
   λ (+ n : U64) →
-    match (lti n (toU64 50)) motive (λ _ → TwoD64)
+    match (lti n (toU64 50)) motive (λ _ → Cl2)
       | wtrue =>
-          (match (lti n (toU64 20)) motive (λ _ → TwoD64)
+          (match (lti n (toU64 20)) motive (λ _ → Cl2)
             | wtrue =>
-                (match (lti n (toU64 10)) motive (λ _ → TwoD64)
-                  | wtrue => twod64 b"0" n
-                  | wfalse => twod64 b"1" (subi n (toU64 10)))
+                (match (lti n (toU64 10)) motive (λ _ → Cl2)
+                  | wtrue => cl2 b"0" (dec-digit n)
+                  | wfalse => cl2 b"1" (dec-digit (subi n (toU64 10))))
             | wfalse =>
-                (match (lti n (toU64 30)) motive (λ _ → TwoD64)
-                  | wtrue => twod64 b"2" (subi n (toU64 20))
+                (match (lti n (toU64 30)) motive (λ _ → Cl2)
+                  | wtrue => cl2 b"2" (dec-digit (subi n (toU64 20)))
                   | wfalse =>
-                      (match (lti n (toU64 40)) motive (λ _ → TwoD64)
-                        | wtrue => twod64 b"3" (subi n (toU64 30))
-                        | wfalse => twod64 b"4" (subi n (toU64 40)))))
+                      (match (lti n (toU64 40)) motive (λ _ → Cl2)
+                        | wtrue => cl2 b"3" (dec-digit (subi n (toU64 30)))
+                        | wfalse => cl2 b"4" (dec-digit (subi n (toU64 40))))))
       | wfalse =>
-          (match (lti n (toU64 70)) motive (λ _ → TwoD64)
+          (match (lti n (toU64 70)) motive (λ _ → Cl2)
             | wtrue =>
-                (match (lti n (toU64 60)) motive (λ _ → TwoD64)
-                  | wtrue => twod64 b"5" (subi n (toU64 50))
-                  | wfalse => twod64 b"6" (subi n (toU64 60)))
+                (match (lti n (toU64 60)) motive (λ _ → Cl2)
+                  | wtrue => cl2 b"5" (dec-digit (subi n (toU64 50)))
+                  | wfalse => cl2 b"6" (dec-digit (subi n (toU64 60))))
             | wfalse =>
-                (match (lti n (toU64 80)) motive (λ _ → TwoD64)
-                  | wtrue => twod64 b"7" (subi n (toU64 70))
+                (match (lti n (toU64 80)) motive (λ _ → Cl2)
+                  | wtrue => cl2 b"7" (dec-digit (subi n (toU64 70)))
                   | wfalse =>
-                      (match (lti n (toU64 90)) motive (λ _ → TwoD64)
-                        | wtrue => twod64 b"8" (subi n (toU64 80))
-                        | wfalse => twod64 b"9" (subi n (toU64 90)))))
+                      (match (lti n (toU64 90)) motive (λ _ → Cl2)
+                        | wtrue => cl2 b"8" (dec-digit (subi n (toU64 80)))
+                        | wfalse => cl2 b"9" (dec-digit (subi n (toU64 90))))))
 
 def show-2digit : run internal Π (+ n : U64) → Bytes :=
   λ (+ n : U64) →
-    match (split-2digit n) motive (λ _ → Bytes)
-      | twod64 hi lo => bytesCat hi (dec-digit lo)
-
-def show-1xx : run internal Π (+ n : U64) → Bytes :=
-  λ (+ n : U64) →
-    match (split-2digit n) motive (λ _ → Bytes)
-      | twod64 hi lo => bytesCat b"1" (bytesCat hi (dec-digit lo))
+    match (split-2digit-cl n) motive (λ _ → Bytes)
+      | cl2 hi lo => bytesCat hi lo
 
 def show-hundreds : run internal Π (fuel : Nat) → Π (+ n : U64) → Π (+ h : U64) → Bytes :=
   λ (fuel : Nat) → λ (+ n : U64) → λ (+ h : U64) →
@@ -265,21 +273,27 @@ def show-thousands : run internal Π (fuel : Nat) → Π (+ n : U64) → Π (+ k
             | wtrue => bytesCat (dec-digit k) (show-hundreds (toNat (toU64 10)) n (toU64 0))
             | wfalse => show-thousands f1 (subi n (toU64 1000)) (addi k (toU64 1)))
 
--- Runtime decimal formatting for Content-Length (0..4096).
-def show-u64 : run internal Π (+ n : U64) → Bytes :=
+-- Runtime decimal formatting for Content-Length (0..4096) returning up to three
+-- digit pieces flattened directly into the caller's bytesCat (zero intermediate
+-- arena allocation for lengths < 200).
+def split-cl-u64 : run internal Π (+ n : U64) → Cl3 :=
   λ (+ n : U64) →
-    match (lti n (toU64 10)) motive (λ _ → Bytes)
-      | wtrue => dec-digit n
+    match (lti n (toU64 10)) motive (λ _ → Cl3)
+      | wtrue => cl3 b"" b"" (dec-digit n)
       | wfalse =>
-          (match (lti n (toU64 100)) motive (λ _ → Bytes)
-            | wtrue => show-2digit n
+          (match (lti n (toU64 100)) motive (λ _ → Cl3)
+            | wtrue =>
+                (match (split-2digit-cl n) motive (λ _ → Cl3)
+                  | cl2 hi lo => cl3 b"" hi lo)
             | wfalse =>
-                (match (lti n (toU64 200)) motive (λ _ → Bytes)
-                  | wtrue => show-1xx (subi n (toU64 100))
+                (match (lti n (toU64 200)) motive (λ _ → Cl3)
+                  | wtrue =>
+                      (match (split-2digit-cl (subi n (toU64 100))) motive (λ _ → Cl3)
+                        | cl2 hi lo => cl3 b"1" hi lo)
                   | wfalse =>
-                      (match (lti n (toU64 1000)) motive (λ _ → Bytes)
-                        | wtrue => show-hundreds (toNat (toU64 10)) n (toU64 0)
-                        | wfalse => show-thousands (toNat (toU64 10)) n (toU64 0))))
+                      (match (lti n (toU64 1000)) motive (λ _ → Cl3)
+                        | wtrue => cl3 (show-hundreds (toNat (toU64 10)) n (toU64 0)) b"" b""
+                        | wfalse => cl3 (show-thousands (toNat (toU64 10)) n (toU64 0)) b"" b"")))
 
 def is-digit : run internal Π (+ b : U8) → WBool :=
   λ (+ b : U8) →
@@ -340,59 +354,61 @@ def trim-right : run internal Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
 def trim : run internal Π (+ s : Slice) → Slice :=
   λ (+ s : Slice) → trim-right (toNat (sliceLen s)) (trim-left (toNat (sliceLen s)) s)
 
--- Fast OWS guard: every OWS byte (' '=32, '\t'=9, '\r'=13) is <= 32, so any
--- slice whose boundary bytes are > 32 needs no trimming. Single-pass check
--- avoids nested PERFORM overhead and keeps L1I compact.
-def rtrim-check : run internal Π (+ s : Slice) → Π (+ c : U8) → Slice :=
-  λ (+ s : Slice) → λ (+ c : U8) →
-    match (lti (toU8 32) c) motive (λ _ → Slice)
-      | wtrue => s
-      | wfalse => trim s
+-- Fast OWS guards: every OWS byte (' '=32, '\t'=9, '\r'=13) is <= 32.
+-- Shallow 2-level helpers inline cleanly within Muro's 4 inline rounds.
+def strip-sp1-lead : run internal Π (+ s : Slice) → Slice :=
+  λ (+ s : Slice) →
+    match (sliceGet s (toU64 0)) motive (λ _ → Slice)
+      | wsome c =>
+          (match (eqi c (toU8 32)) motive (λ _ → Slice)
+            | wtrue => slice s (toU64 1) (subi (sliceLen s) (toU64 1))
+            | wfalse => s)
+      | wnone => s
 
-def rtrim-fast : run internal Π (+ s : Slice) → Slice :=
+def strip-sp1-trail : run internal Π (+ s : Slice) → Slice :=
   λ (+ s : Slice) →
     match (eqi (sliceLen s) (toU64 0)) motive (λ _ → Slice)
       | wtrue => s
       | wfalse =>
           (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Slice)
-            | wsome c => rtrim-check s c
+            | wsome c =>
+                (match (eqi c (toU8 32)) motive (λ _ → Slice)
+                  | wtrue => slice s (toU64 0) (subi (sliceLen s) (toU64 1))
+                  | wfalse => s)
             | wnone => s)
 
-def trim-fast-tail : run internal Π (+ s : Slice) → Slice :=
-  λ (+ s : Slice) →
-    match (sliceGet s (toU64 0)) motive (λ _ → Slice)
+def rtrim-fast-s1 : run internal Π (+ s1 : Slice) → Slice :=
+  λ (+ s1 : Slice) →
+    match (eqi (sliceLen s1) (toU64 0)) motive (λ _ → Slice)
+      | wtrue => s1
+      | wfalse =>
+          (match (sliceGet s1 (subi (sliceLen s1) (toU64 1))) motive (λ _ → Slice)
+            | wsome c =>
+                (match (lti (toU8 32) c) motive (λ _ → Slice)
+                  | wtrue => s1
+                  | wfalse => trim s1)
+            | wnone => s1)
+
+def rtrim-fast : run internal Π (+ s : Slice) → Slice :=
+  λ (+ s : Slice) → rtrim-fast-s1 (strip-sp1-trail s)
+
+def trim-fast-s1 : run internal Π (+ s1 : Slice) → Slice :=
+  λ (+ s1 : Slice) →
+    match (sliceGet s1 (toU64 0)) motive (λ _ → Slice)
       | wsome c0 =>
           (match (lti (toU8 32) c0) motive (λ _ → Slice)
             | wtrue =>
-                (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Slice)
+                (match (sliceGet s1 (subi (sliceLen s1) (toU64 1))) motive (λ _ → Slice)
                   | wsome cl =>
                       (match (lti (toU8 32) cl) motive (λ _ → Slice)
-                        | wtrue => s
-                        | wfalse => trim s)
-                  | wnone => s)
-            | wfalse => trim s)
-      | wnone => s
-
-def trim-fast-c0 : run internal Π (+ s : Slice) → Π (+ c : U8) → Slice :=
-  λ (+ s : Slice) → λ (+ c : U8) →
-    match (lti (toU8 32) c) motive (λ _ → Slice)
-      | wtrue =>
-          (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Slice)
-            | wsome cl =>
-                (match (lti (toU8 32) cl) motive (λ _ → Slice)
-                  | wtrue => s
-                  | wfalse => trim s)
-            | wnone => s)
-      | wfalse =>
-          (match (eqi c (toU8 32)) motive (λ _ → Slice)
-            | wtrue => trim-fast-tail (slice s (toU64 1) (subi (sliceLen s) (toU64 1)))
-            | wfalse => trim s)
+                        | wtrue => s1
+                        | wfalse => trim s1)
+                  | wnone => s1)
+            | wfalse => trim s1)
+      | wnone => s1
 
 def trim-fast : run internal Π (+ s : Slice) → Slice :=
-  λ (+ s : Slice) →
-    match (sliceGet s (toU64 0)) motive (λ _ → Slice)
-      | wsome c => trim-fast-c0 s c
-      | wnone => s
+  λ (+ s : Slice) → trim-fast-s1 (strip-sp1-lead s)
 
 def eq-ci-from : run internal Π (fuel : Nat) → Π (+ a : Slice) → Π (+ b : Slice) → Π (+ i : U64) → WBool :=
   λ (fuel : Nat) → λ (+ a : Slice) → λ (+ b : Slice) → λ (+ i : U64) →
@@ -421,63 +437,45 @@ def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :
       | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
       | wfalse => wfalse
 
--- Balanced binary trees for fractional digit contributions in U32 millionths.
-def tenths-u8 : run internal Π (+ c : U8) → U32 :=
-  λ (+ c : U8) →
-    match (lti c (toU8 53)) motive (λ _ → U32)
-      | wtrue =>
-          (match (lti c (toU8 50)) motive (λ _ → U32)
-            | wtrue =>
-                (match (eqi c (toU8 48)) motive (λ _ → U32) | wtrue => toU32 0 | wfalse => toU32 100000)
-            | wfalse =>
-                (match (eqi c (toU8 50)) motive (λ _ → U32)
-                  | wtrue => toU32 200000
-                  | wfalse =>
-                      (match (eqi c (toU8 51)) motive (λ _ → U32) | wtrue => toU32 300000 | wfalse => toU32 400000)))
-      | wfalse =>
-          (match (lti c (toU8 55)) motive (λ _ → U32)
-            | wtrue =>
-                (match (eqi c (toU8 53)) motive (λ _ → U32) | wtrue => toU32 500000 | wfalse => toU32 600000)
-            | wfalse =>
-                (match (eqi c (toU8 55)) motive (λ _ → U32)
-                  | wtrue => toU32 700000
-                  | wfalse =>
-                      (match (eqi c (toU8 56)) motive (λ _ → U32) | wtrue => toU32 800000 | wfalse => toU32 900000)))
+-- Branchless U32 power-of-10 multiplication via doubling + addition chains
+-- (compiles to native cob_add_u32 / x86-64 imul with zero cob_mul GMP and zero
+-- digit-lookup branches).
+def dbl-u32 : run internal Π (+ x : U32) → U32 :=
+  λ (+ x : U32) → addi x x
 
-def hundredths-u8 : run internal Π (+ c : U8) → U32 :=
-  λ (+ c : U8) →
-    match (lti c (toU8 53)) motive (λ _ → U32)
-      | wtrue =>
-          (match (lti c (toU8 50)) motive (λ _ → U32)
-            | wtrue =>
-                (match (eqi c (toU8 48)) motive (λ _ → U32) | wtrue => toU32 0 | wfalse => toU32 10000)
-            | wfalse =>
-                (match (eqi c (toU8 50)) motive (λ _ → U32)
-                  | wtrue => toU32 20000
-                  | wfalse =>
-                      (match (eqi c (toU8 51)) motive (λ _ → U32) | wtrue => toU32 30000 | wfalse => toU32 40000)))
-      | wfalse =>
-          (match (lti c (toU8 55)) motive (λ _ → U32)
-            | wtrue =>
-                (match (eqi c (toU8 53)) motive (λ _ → U32) | wtrue => toU32 50000 | wfalse => toU32 60000)
-            | wfalse =>
-                (match (eqi c (toU8 55)) motive (λ _ → U32)
-                  | wtrue => toU32 70000
-                  | wfalse =>
-                      (match (eqi c (toU8 56)) motive (λ _ → U32) | wtrue => toU32 80000 | wfalse => toU32 90000)))
+def mul10-from2 : run internal Π (+ x2 : U32) → U32 :=
+  λ (+ x2 : U32) → addi (dbl-u32 (dbl-u32 x2)) x2
+
+def mul10-u32 : run internal Π (+ x : U32) → U32 :=
+  λ (+ x : U32) → mul10-from2 (dbl-u32 x)
+
+def mul100-u32 : run internal Π (+ x : U32) → U32 :=
+  λ (+ x : U32) → mul10-u32 (mul10-u32 x)
+
+def mul1000-u32 : run internal Π (+ x : U32) → U32 :=
+  λ (+ x : U32) → mul10-u32 (mul100-u32 x)
+
+def mul10000-u32 : run internal Π (+ x : U32) → U32 :=
+  λ (+ x : U32) → mul100-u32 (mul100-u32 x)
+
+def mul100000-u32 : run internal Π (+ x : U32) → U32 :=
+  λ (+ x : U32) → mul10-u32 (mul10000-u32 x)
+
+def mul1000000-u32 : run internal Π (+ x : U32) → U32 :=
+  λ (+ x : U32) → mul10-u32 (mul100000-u32 x)
 
 def mul-digit-pow : run internal Π (+ d : U32) → Π (+ nd : U8) → U32 :=
   λ (+ d : U32) → λ (+ nd : U8) →
     match (eqi nd (toU8 0)) motive (λ _ → U32)
-      | wtrue => muli d (toU32 100000)
+      | wtrue => mul100000-u32 d
       | wfalse => (match (eqi nd (toU8 1)) motive (λ _ → U32)
-      | wtrue => muli d (toU32 10000)
+      | wtrue => mul10000-u32 d
       | wfalse => (match (eqi nd (toU8 2)) motive (λ _ → U32)
-      | wtrue => muli d (toU32 1000)
+      | wtrue => mul1000-u32 d
       | wfalse => (match (eqi nd (toU8 3)) motive (λ _ → U32)
-      | wtrue => muli d (toU32 100)
+      | wtrue => mul100-u32 d
       | wfalse => (match (eqi nd (toU8 4)) motive (λ _ → U32)
-      | wtrue => muli d (toU32 10)
+      | wtrue => mul10-u32 d
       | wfalse => (match (eqi nd (toU8 5)) motive (λ _ → U32)
       | wtrue => d
       | wfalse => toU32 0)))))
@@ -488,7 +486,7 @@ def q-finish : run internal Π (+ intv : U32) → Π (+ frac : U32) → U32 :=
       | wtrue => frac
       | wfalse =>
           (match (lti intv (toU32 10)) motive (λ _ → U32)
-            | wtrue => addi (muli intv (toU32 1000000)) frac
+            | wtrue => addi (mul1000000-u32 intv) frac
             | wfalse => toU32 10000000)
 
 def digit-opt-u32 : run internal Π (+ c : U8) → Opt U32 :=
@@ -526,7 +524,7 @@ def q-int-step : run internal Π (fuel : Nat) → Π (+ c : U8) → Π (+ s : Sl
     match (is-digit c) motive (λ _ → U32)
       | wtrue =>
           (match (lti intv (toU32 1000000)) motive (λ _ → U32)
-            | wtrue => q-walk-int fuel s (addi i (toU64 1)) (addi (muli intv (toU32 10)) (digit-u32 c))
+            | wtrue => q-walk-int fuel s (addi i (toU64 1)) (addi (mul10-u32 intv) (digit-u32 c))
             | wfalse => q-walk-int fuel s (addi i (toU64 1)) intv)
       | wfalse =>
           (match (eqi c (toU8 46)) motive (λ _ → U32)
@@ -536,30 +534,30 @@ def q-int-step : run internal Π (fuel : Nat) → Π (+ c : U8) → Π (+ s : Sl
 def parse-q-slow : run internal Π (+ s : Slice) → U32 :=
   λ (+ s : Slice) → q-walk-int (toNat (sliceLen s)) s (toU64 0) (toU32 0)
 
-def parse-q-0dot-c3 : run internal Π (+ s : Slice) → Π (+ t : U32) → Π (+ c3 : U8) → U32 :=
-  λ (+ s : Slice) → λ (+ t : U32) → λ (+ c3 : U8) →
+def parse-q-0dot-c3 : run internal Π (+ s : Slice) → Π (+ d2 : U32) → Π (+ c3 : U8) → U32 :=
+  λ (+ s : Slice) → λ (+ d2 : U32) → λ (+ c3 : U8) →
     match (is-digit c3) motive (λ _ → U32)
-      | wtrue => addi t (hundredths-u8 c3)
+      | wtrue => mul10-u32 (mul10-u32 (mul10-u32 (mul10-u32 (addi (mul10-u32 d2) (digit-u32 c3)))))
       | wfalse => parse-q-slow s
 
-def parse-q-0dot-c2 : run internal Π (+ s : Slice) → Π (+ is3 : WBool) → Π (+ c2 : U8) → U32 :=
-  λ (+ s : Slice) → λ (+ is3 : WBool) → λ (+ c2 : U8) →
+def parse-q-0dot-c2 : run internal Π (+ s : Slice) → Π (+ c2 : U8) → U32 :=
+  λ (+ s : Slice) → λ (+ c2 : U8) →
     match (is-digit c2) motive (λ _ → U32)
       | wtrue =>
-          (match is3 motive (λ _ → U32)
-            | wtrue => tenths-u8 c2
+          (match (eqi (sliceLen s) (toU64 3)) motive (λ _ → U32)
+            | wtrue => mul10-u32 (mul10-u32 (mul10-u32 (mul10-u32 (mul10-u32 (digit-u32 c2)))))
             | wfalse =>
                 (match (sliceGet s (toU64 3)) motive (λ _ → U32)
-                  | wsome c3 => parse-q-0dot-c3 s (tenths-u8 c2) c3
+                  | wsome c3 => parse-q-0dot-c3 s (digit-u32 c2) c3
                   | wnone => parse-q-slow s))
       | wfalse => parse-q-slow s
 
-def parse-q-0dot : run internal Π (+ s : Slice) → Π (+ is3 : WBool) → U32 :=
-  λ (+ s : Slice) → λ (+ is3 : WBool) →
+def parse-q-0dot : run internal Π (+ s : Slice) → U32 :=
+  λ (+ s : Slice) →
     match (starts-with s b"0.") motive (λ _ → U32)
       | wtrue =>
           (match (sliceGet s (toU64 2)) motive (λ _ → U32)
-            | wsome c2 => parse-q-0dot-c2 s is3 c2
+            | wsome c2 => parse-q-0dot-c2 s c2
             | wnone => parse-q-slow s)
       | wfalse => parse-q-slow s
 
@@ -574,21 +572,90 @@ def parse-q-1-c0 : run internal Π (+ s : Slice) → Π (+ c0 : U8) → U32 :=
 
 def parse-q : run internal Π (+ s : Slice) → U32 :=
   λ (+ s : Slice) →
-    match (eqi (sliceLen s) (toU64 3)) motive (λ _ → U32)
-      | wtrue => parse-q-0dot s wtrue
+    match (lei (toU64 3) (sliceLen s)) motive (λ _ → U32)
+      | wtrue =>
+          (match (lei (sliceLen s) (toU64 4)) motive (λ _ → U32)
+            | wtrue => parse-q-0dot s
+            | wfalse => parse-q-slow s)
       | wfalse =>
-          (match (eqi (sliceLen s) (toU64 4)) motive (λ _ → U32)
-            | wtrue => parse-q-0dot s wfalse
-            | wfalse =>
-                (match (eqi (sliceLen s) (toU64 1)) motive (λ _ → U32)
-                  | wtrue =>
-                      (match (sliceGet s (toU64 0)) motive (λ _ → U32)
-                        | wsome c0 => parse-q-1-c0 s c0
-                        | wnone => toU32 0)
-                  | wfalse => parse-q-slow s))
+          (match (eqi (sliceLen s) (toU64 1)) motive (λ _ → U32)
+            | wtrue =>
+                (match (sliceGet s (toU64 0)) motive (λ _ → U32)
+                  | wsome c0 => parse-q-1-c0 s c0
+                  | wnone => toU32 0)
+            | wfalse => parse-q-slow s)
 
--- Balanced first-byte dispatch for the 14 RFC 2324 menu additions (U8 IDs 1..14).
--- Every first byte identifies 1 or 2 menu items with distinct lengths.
+-- Direct MenuHit dispatch for the 14 RFC 2324 menu additions: returns the
+-- matched static Bytes view, U8 byte length, and alcohol flag in one lookup
+-- (eliminates separate menu-name and menu-len lookups on the 1..4 hot path).
+def menu-hit-lo : run internal Π (+ s : Slice) → Π (+ c0 : U8) → MenuHit :=
+  λ (+ s : Slice) → λ (+ c0 : U8) →
+    match (lei c0 (toU8 72)) motive (λ _ → MenuHit)
+      | wtrue =>
+          (match (eqi c0 (toU8 65)) motive (λ _ → MenuHit)
+            | wtrue =>
+                (match (eqi (sliceLen s) (toU64 6)) motive (λ _ → MenuHit)
+                  | wtrue => (match (sliceEq s b"Almond") motive (λ _ → MenuHit) | wtrue => mh-ok b"Almond" (toU8 6) wfalse | wfalse => mh-none)
+                  | wfalse => (match (sliceEq s b"Aquavit") motive (λ _ → MenuHit) | wtrue => mh-ok b"Aquavit" (toU8 7) wtrue | wfalse => mh-none))
+            | wfalse =>
+                (match (eqi c0 (toU8 67)) motive (λ _ → MenuHit)
+                  | wtrue =>
+                      (match (eqi (sliceLen s) (toU64 5)) motive (λ _ → MenuHit)
+                        | wtrue => (match (sliceEq s b"Cream") motive (λ _ → MenuHit) | wtrue => mh-ok b"Cream" (toU8 5) wfalse | wfalse => mh-none)
+                        | wfalse => (match (sliceEq s b"Chocolate") motive (λ _ → MenuHit) | wtrue => mh-ok b"Chocolate" (toU8 9) wfalse | wfalse => mh-none))
+                  | wfalse =>
+                      (match (eqi c0 (toU8 72)) motive (λ _ → MenuHit)
+                        | wtrue => (match (sliceEq s b"Half-and-half") motive (λ _ → MenuHit) | wtrue => mh-ok b"Half-and-half" (toU8 13) wfalse | wfalse => mh-none)
+                        | wfalse => mh-none)))
+      | wfalse =>
+          (match (eqi c0 (toU8 75)) motive (λ _ → MenuHit)
+            | wtrue => (match (sliceEq s b"Kahlua") motive (λ _ → MenuHit) | wtrue => mh-ok b"Kahlua" (toU8 6) wtrue | wfalse => mh-none)
+            | wfalse =>
+                (match (eqi c0 (toU8 78)) motive (λ _ → MenuHit)
+                  | wtrue => (match (sliceEq s b"Non-Dairy") motive (λ _ → MenuHit) | wtrue => mh-ok b"Non-Dairy" (toU8 9) wfalse | wfalse => mh-none)
+                  | wfalse => mh-none))
+
+def menu-hit-hi : run internal Π (+ s : Slice) → Π (+ c0 : U8) → MenuHit :=
+  λ (+ s : Slice) → λ (+ c0 : U8) →
+    match (lei c0 (toU8 83)) motive (λ _ → MenuHit)
+      | wtrue =>
+          (match (eqi c0 (toU8 80)) motive (λ _ → MenuHit)
+            | wtrue => (match (sliceEq s b"Part-Skim") motive (λ _ → MenuHit) | wtrue => mh-ok b"Part-Skim" (toU8 9) wfalse | wfalse => mh-none)
+            | wfalse =>
+                (match (eqi c0 (toU8 82)) motive (λ _ → MenuHit)
+                  | wtrue =>
+                      (match (eqi (sliceLen s) (toU64 3)) motive (λ _ → MenuHit)
+                        | wtrue => (match (sliceEq s b"Rum") motive (λ _ → MenuHit) | wtrue => mh-ok b"Rum" (toU8 3) wtrue | wfalse => mh-none)
+                        | wfalse => (match (sliceEq s b"Raspberry") motive (λ _ → MenuHit) | wtrue => mh-ok b"Raspberry" (toU8 9) wfalse | wfalse => mh-none))
+                  | wfalse =>
+                      (match (eqi c0 (toU8 83)) motive (λ _ → MenuHit)
+                        | wtrue => (match (sliceEq s b"Skim") motive (λ _ → MenuHit) | wtrue => mh-ok b"Skim" (toU8 4) wfalse | wfalse => mh-none)
+                        | wfalse => mh-none)))
+      | wfalse =>
+          (match (eqi c0 (toU8 86)) motive (λ _ → MenuHit)
+            | wtrue => (match (sliceEq s b"Vanilla") motive (λ _ → MenuHit) | wtrue => mh-ok b"Vanilla" (toU8 7) wfalse | wfalse => mh-none)
+            | wfalse =>
+                (match (eqi c0 (toU8 87)) motive (λ _ → MenuHit)
+                  | wtrue =>
+                      (match (eqi (sliceLen s) (toU64 6)) motive (λ _ → MenuHit)
+                        | wtrue => (match (sliceEq s b"Whisky") motive (λ _ → MenuHit) | wtrue => mh-ok b"Whisky" (toU8 6) wtrue | wfalse => mh-none)
+                        | wfalse => (match (sliceEq s b"Whole-milk") motive (λ _ → MenuHit) | wtrue => mh-ok b"Whole-milk" (toU8 10) wfalse | wfalse => mh-none))
+                  | wfalse => mh-none))
+
+def menu-hit-c0 : run internal Π (+ s : Slice) → Π (+ c0 : U8) → MenuHit :=
+  λ (+ s : Slice) → λ (+ c0 : U8) →
+    match (lei c0 (toU8 78)) motive (λ _ → MenuHit)
+      | wtrue => menu-hit-lo s c0
+      | wfalse => menu-hit-hi s c0
+
+def menu-hit : run internal Π (+ s : Slice) → MenuHit :=
+  λ (+ s : Slice) →
+    match (sliceGet s (toU64 0)) motive (λ _ → MenuHit)
+      | wsome c0 => menu-hit-c0 s c0
+      | wnone => mh-none
+
+-- Cold 16-slot Adds menu-index & menu-name (used only for 5+ additions or
+-- multiple Accept-Additions header lines).
 def menu-by-c0-lo : run internal Π (+ s : Slice) → Π (+ c0 : U8) → U8 :=
   λ (+ s : Slice) → λ (+ c0 : U8) →
     match (lei c0 (toU8 72)) motive (λ _ → U8)
@@ -655,7 +722,7 @@ def menu-index : run internal Π (+ s : Slice) → U8 :=
       | wsome c0 => menu-by-c0 s c0
       | wnone => toU8 0
 
--- Balanced binary tree for menu-name lookup (IDs 1..14).
+-- Balanced binary tree for menu-name lookup (IDs 1..14, cold 5+ path only).
 def menu-name-lo : run internal Π (+ id : U8) → Bytes :=
   λ (+ id : U8) →
     match (lei id (toU8 4)) motive (λ _ → Bytes)
@@ -685,37 +752,6 @@ def menu-name : run internal Π (+ id : U8) → Bytes :=
     match (lei id (toU8 7)) motive (λ _ → Bytes)
       | wtrue => menu-name-lo id
       | wfalse => menu-name-hi id
-
--- Balanced binary tree for menu-name byte lengths in U32 (avoids U64 addi cob_move).
-def menu-len-lo : run internal Π (+ id : U8) → U32 :=
-  λ (+ id : U8) →
-    match (lei id (toU8 4)) motive (λ _ → U32)
-      | wtrue =>
-          (match (lei id (toU8 2)) motive (λ _ → U32)
-            | wtrue => (match (eqi id (toU8 1)) motive (λ _ → U32) | wtrue => toU32 5 | wfalse => toU32 13)
-            | wfalse => (match (eqi id (toU8 3)) motive (λ _ → U32) | wtrue => toU32 10 | wfalse => toU32 9))
-      | wfalse =>
-          (match (eqi id (toU8 5)) motive (λ _ → U32)
-            | wtrue => toU32 4
-            | wfalse => (match (eqi id (toU8 6)) motive (λ _ → U32) | wtrue => toU32 9 | wfalse => toU32 7))
-
-def menu-len-hi : run internal Π (+ id : U8) → U32 :=
-  λ (+ id : U8) →
-    match (lei id (toU8 11)) motive (λ _ → U32)
-      | wtrue =>
-          (match (lei id (toU8 9)) motive (λ _ → U32)
-            | wtrue => (match (eqi id (toU8 8)) motive (λ _ → U32) | wtrue => toU32 6 | wfalse => toU32 9)
-            | wfalse => (match (eqi id (toU8 10)) motive (λ _ → U32) | wtrue => toU32 9 | wfalse => toU32 6))
-      | wfalse =>
-          (match (eqi id (toU8 12)) motive (λ _ → U32)
-            | wtrue => toU32 3
-            | wfalse => (match (eqi id (toU8 13)) motive (λ _ → U32) | wtrue => toU32 6 | wfalse => toU32 7))
-
-def menu-len : run internal Π (+ id : U8) → U32 :=
-  λ (+ id : U8) →
-    match (lei id (toU8 7)) motive (λ _ → U32)
-      | wtrue => menu-len-lo id
-      | wfalse => menu-len-hi id
 
 def is-alcohol : run internal Π (+ id : U8) → WBool :=
   λ (+ id : U8) →
@@ -1051,14 +1087,20 @@ def apply-param-split : run internal Π (+ piece : Slice) → Π (+ k : Slice) �
                   | wtrue => parse-q (trim (sliceAfter piece (toU8 61)))
                   | wfalse => q))
 
+def clean-q-val : run internal Π (+ val : Slice) → Slice :=
+  λ (+ val : Slice) →
+    match (sliceGet val (toU64 0)) motive (λ _ → Slice)
+      | wsome c =>
+          (match (lti (toU8 32) c) motive (λ _ → Slice)
+            | wtrue => val
+            | wfalse => trim val)
+      | wnone => val
+
 def parse-q-fast-val : run internal Π (+ val : Slice) → U32 :=
   λ (+ val : Slice) →
-    match (sliceGet val (toU64 0)) motive (λ _ → U32)
-      | wsome c =>
-          (match (lti (toU8 32) c) motive (λ _ → U32)
-            | wtrue => parse-q val
-            | wfalse => parse-q (trim val))
-      | wnone => toU32 0
+    match (eqi (sliceLen val) (toU64 0)) motive (λ _ → U32)
+      | wtrue => toU32 0
+      | wfalse => parse-q (clean-q-val val)
 
 def apply-param : run internal Π (+ piece : Slice) → Π (+ q : U32) → U32 :=
   λ (+ piece : Slice) → λ (+ q : U32) →
@@ -1073,24 +1115,79 @@ def read-q : run internal Π (fuel : Nat) → Π (+ params : Slice) → Π (+ q 
       | suc f1 =>
           (match (eqi (sliceLen params) (toU64 0)) motive (λ _ → U32)
             | wtrue => q
-            | wfalse => read-q f1 (sliceAfter params (toU8 59)) (apply-param (trim-fast (sliceUntil params (toU8 59))) q))
+            | wfalse => read-q f1 (sliceAfter params (toU8 59)) (apply-param (trim (sliceUntil params (toU8 59))) q))
 
 def cut-semi : run internal Π (+ s : Slice) → SpPair :=
   λ (+ s : Slice) → sp-pair (sliceUntil s (toU8 59)) (sliceAfter s (toU8 59))
 
-def resolve-single-param : run internal Π (+ first : Slice) → U32 :=
-  λ (+ first : Slice) →
-    match (starts-with first b"q=") motive (λ _ → U32)
-      | wtrue => parse-q-fast-val (slice first (toU64 2) (subi (sliceLen first) (toU64 2)))
-      | wfalse => apply-param (trim-fast first) (toU32 1000000)
+def resolve-params-slow : run internal Π (+ params : Slice) → U32 :=
+  λ (+ params : Slice) → read-q (toNat (sliceLen params)) params (toU32 1000000)
+
+-- Direct single-parameter q= fast path: returns 0..1000000 for complete
+-- 1/3/4-byte canonical weights without scanning params for a second ';',
+-- or sentinel 2000000 to fall through once to resolve-params-slow.
+def resolve-q-0dot-c3 : run internal Π (+ d2 : U32) → Π (+ c3 : U8) → U32 :=
+  λ (+ d2 : U32) → λ (+ c3 : U8) →
+    match (is-digit c3) motive (λ _ → U32)
+      | wtrue => mul10-u32 (mul10-u32 (mul10-u32 (mul10-u32 (addi (mul10-u32 d2) (digit-u32 c3)))))
+      | wfalse => toU32 2000000
+
+def resolve-q-0dot-c2 : run internal Π (+ val : Slice) → Π (+ c2 : U8) → U32 :=
+  λ (+ val : Slice) → λ (+ c2 : U8) →
+    match (is-digit c2) motive (λ _ → U32)
+      | wtrue =>
+          (match (eqi (sliceLen val) (toU64 3)) motive (λ _ → U32)
+            | wtrue => mul10-u32 (mul10-u32 (mul10-u32 (mul10-u32 (mul10-u32 (digit-u32 c2)))))
+            | wfalse =>
+                (match (sliceGet val (toU64 3)) motive (λ _ → U32)
+                  | wsome c3 => resolve-q-0dot-c3 (digit-u32 c2) c3
+                  | wnone => toU32 2000000))
+      | wfalse => toU32 2000000
+
+def resolve-q-1-c0 : run internal Π (+ c0 : U8) → U32 :=
+  λ (+ c0 : U8) →
+    match (eqi c0 (toU8 48)) motive (λ _ → U32)
+      | wtrue => toU32 0
+      | wfalse =>
+          (match (eqi c0 (toU8 49)) motive (λ _ → U32)
+            | wtrue => toU32 1000000
+            | wfalse => toU32 2000000)
+
+def resolve-q-val : run internal Π (+ val : Slice) → U32 :=
+  λ (+ val : Slice) →
+    match (lei (toU64 3) (sliceLen val)) motive (λ _ → U32)
+      | wtrue =>
+          (match (lei (sliceLen val) (toU64 4)) motive (λ _ → U32)
+            | wtrue =>
+                (match (starts-with val b"0.") motive (λ _ → U32)
+                  | wtrue =>
+                      (match (sliceGet val (toU64 2)) motive (λ _ → U32)
+                        | wsome c2 => resolve-q-0dot-c2 val c2
+                        | wnone => toU32 2000000)
+                  | wfalse => toU32 2000000)
+            | wfalse => toU32 2000000)
+      | wfalse =>
+          (match (eqi (sliceLen val) (toU64 1)) motive (λ _ → U32)
+            | wtrue =>
+                (match (sliceGet val (toU64 0)) motive (λ _ → U32)
+                  | wsome c0 => resolve-q-1-c0 c0
+                  | wnone => toU32 2000000)
+            | wfalse => toU32 2000000)
+
+def resolve-params-check : run internal Π (+ orig : Slice) → Π (+ q : U32) → U32 :=
+  λ (+ orig : Slice) → λ (+ q : U32) →
+    match (eqi q (toU32 2000000)) motive (λ _ → U32)
+      | wtrue => resolve-params-slow orig
+      | wfalse => q
+
+def resolve-params-f1 : run internal Π (+ orig : Slice) → Π (+ f1 : Slice) → U32 :=
+  λ (+ orig : Slice) → λ (+ f1 : Slice) →
+    match (starts-with f1 b"q=") motive (λ _ → U32)
+      | wtrue => resolve-params-check orig (resolve-q-val (slice f1 (toU64 2) (subi (sliceLen f1) (toU64 2))))
+      | wfalse => resolve-params-slow orig
 
 def resolve-params : run internal Π (+ params : Slice) → U32 :=
-  λ (+ params : Slice) →
-    match (cut-semi params) motive (λ _ → U32)
-      | sp-pair first more =>
-          (match (eqi (sliceLen more) (toU64 0)) motive (λ _ → U32)
-            | wtrue => resolve-single-param first
-            | wfalse => read-q (toNat (sliceLen more)) more (apply-param (trim-fast first) (toU32 1000000)))
+  λ (+ params : Slice) → resolve-params-f1 params (strip-sp1-lead params)
 
 -- Full 16-slot Adds item parser (used when >4 additions or multiple AA lines).
 def consider-split-id : run internal Π (+ id : U8) → Π (+ item : Slice) → Π (+ a : Adds) → Adds :=
@@ -1126,7 +1223,9 @@ def parse-adds : run internal Π (fuel : Nat) → Π (+ s : Slice) → Π (+ a :
 -- Runtime response construction (all headers, Content-Length, and bodies built per request).
 def with-length : run internal Π (+ lead : Bytes) → Π (+ body : Bytes) → Bytes :=
   λ (+ lead : Bytes) → λ (+ body : Bytes) →
-    bytesCat lead (bytesCat (show-u64 (bytesLen body)) (bytesCat b"\r\n\r\n" body))
+    match (split-cl-u64 (bytesLen body)) motive (λ _ → Bytes)
+      | cl3 d2 d1 d0 =>
+          bytesCat lead (bytesCat d2 (bytesCat d1 (bytesCat d0 (bytesCat b"\r\n\r\n" body))))
 
 def ok-lead : run internal Π (+ alc : WBool) → Bytes :=
   λ (+ alc : WBool) →
@@ -1138,32 +1237,41 @@ def ok-response : run internal Π (+ alc : WBool) → Π (+ body : Bytes) → By
   λ (+ alc : WBool) → λ (+ body : Bytes) →
     with-length (ok-lead alc) body
 
--- Flat single-allocation response builders for 1..4 additions using U32 lengths
--- (zero U64+U64 cob_move calls).
-def emit-ok-1 : run internal Π (+ alc : WBool) → Π (+ i0 : U8) → Bytes :=
-  λ (+ alc : WBool) → λ (+ i0 : U8) →
-    bytesCat (ok-lead alc)
-      (bytesCat (show-u32 (menu-len i0))
-        (bytesCat b"\r\n\r\n" (menu-name i0)))
+-- Flat single-allocation response builders for 1..4 additions using carried
+-- Bytes views and U8 lengths (zero menu-name/menu-len lookups, zero U64
+-- cob_move, zero intermediate Content-Length arena allocation).
+def emit-ok-1 : run internal Π (+ alc : WBool) → Π (+ n0 : Bytes) → Π (+ l0 : U8) → Bytes :=
+  λ (+ alc : WBool) → λ (+ n0 : Bytes) → λ (+ l0 : U8) →
+    match (split-cl-u8 l0) motive (λ _ → Bytes)
+      | cl2 hi lo =>
+          bytesCat (ok-lead alc) (bytesCat hi (bytesCat lo (bytesCat b"\r\n\r\n" n0)))
 
-def emit-ok-2 : run internal Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ i1 : U8) → Bytes :=
-  λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ i1 : U8) →
-    bytesCat (ok-lead alc)
-      (bytesCat (show-u32 (addi (addi (menu-len i0) (menu-len i1)) (toU32 2)))
-        (bytesCat b"\r\n\r\n" (bytesCat (menu-name i0) (bytesCat b", " (menu-name i1)))))
+def emit-ok-2 : run internal Π (+ alc : WBool) → Π (+ c : Cup2) → Bytes :=
+  λ (+ alc : WBool) → λ (+ c : Cup2) →
+    match c motive (λ _ → Bytes)
+      | cup2 n0 n1 l0 l1 =>
+          (match (split-cl-u8 (addi (addi l0 l1) (toU8 2))) motive (λ _ → Bytes)
+            | cl2 hi lo =>
+                bytesCat (ok-lead alc)
+                  (bytesCat hi (bytesCat lo
+                    (bytesCat b"\r\n\r\n" (bytesCat n0 (bytesCat b", " n1))))))
 
-def emit-ok-3 : run internal Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Bytes :=
-  λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ i1 : U8) → λ (+ i2 : U8) →
-    bytesCat (ok-lead alc)
-      (bytesCat (show-u32 (addi (addi (addi (menu-len i0) (menu-len i1)) (menu-len i2)) (toU32 4)))
-        (bytesCat b"\r\n\r\n" (bytesCat (menu-name i0) (bytesCat b", " (bytesCat (menu-name i1) (bytesCat b", " (menu-name i2)))))))
+def emit-ok-3 : run internal Π (+ alc : WBool) → Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) → Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) → Bytes :=
+  λ (+ alc : WBool) → λ (+ n0 : Bytes) → λ (+ n1 : Bytes) → λ (+ n2 : Bytes) → λ (+ l0 : U8) → λ (+ l1 : U8) → λ (+ l2 : U8) →
+    match (split-cl-u8 (addi (addi (addi l0 l1) l2) (toU8 4))) motive (λ _ → Bytes)
+      | cl2 hi lo =>
+          bytesCat (ok-lead alc)
+            (bytesCat hi (bytesCat lo
+              (bytesCat b"\r\n\r\n" (bytesCat n0 (bytesCat b", " (bytesCat n1 (bytesCat b", " n2)))))))
 
-def emit-ok-4 : run internal Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ i3 : U8) → Bytes :=
-  λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ i1 : U8) → λ (+ i2 : U8) → λ (+ i3 : U8) →
-    bytesCat (ok-lead alc)
-      (bytesCat (show-u32 (addi (addi (addi (addi (menu-len i0) (menu-len i1)) (menu-len i2)) (menu-len i3)) (toU32 6)))
-        (bytesCat b"\r\n\r\n"
-          (bytesCat (menu-name i0) (bytesCat b", " (bytesCat (menu-name i1) (bytesCat b", " (bytesCat (menu-name i2) (bytesCat b", " (menu-name i3)))))))))
+def emit-ok-4 : run internal Π (+ alc : WBool) → Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) → Π (+ n3 : Bytes) → Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) → Π (+ l3 : U8) → Bytes :=
+  λ (+ alc : WBool) → λ (+ n0 : Bytes) → λ (+ n1 : Bytes) → λ (+ n2 : Bytes) → λ (+ n3 : Bytes) → λ (+ l0 : U8) → λ (+ l1 : U8) → λ (+ l2 : U8) → λ (+ l3 : U8) →
+    match (split-cl-u8 (addi (addi (addi (addi l0 l1) l2) l3) (toU8 6))) motive (λ _ → Bytes)
+      | cl2 hi lo =>
+          bytesCat (ok-lead alc)
+            (bytesCat hi (bytesCat lo
+              (bytesCat b"\r\n\r\n"
+                (bytesCat n0 (bytesCat b", " (bytesCat n1 (bytesCat b", " (bytesCat n2 (bytesCat b", " n3)))))))))
 
 -- Runtime join of the 14 RFC 2324 menu additions in one flat arena allocation.
 -- Muro's emitter copies each literal at runtime into the arena (zero pre-joined body).
@@ -1193,63 +1301,73 @@ def bad-request : run internal Bytes :=
   with-length b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: " b"bad request"
 
 -- Stable adjacent-swap networks for 3 and 4 additions (strict < preserves order).
-def swap3-01 : run internal Π (+ c : Cup3) → Cup3 :=
+-- Distinct single-caller stage helpers let Muro inline all stages without
+-- indirect PERFORM returns.
+def swap3-01a : run internal Π (+ c : Cup3) → Cup3 :=
   λ (+ c : Cup3) →
     match c motive (λ _ → Cup3)
-      | cup3 i0 i1 i2 q0 q1 q2 =>
+      | cup3 n0 n1 n2 l0 l1 l2 q0 q1 q2 =>
           (match (lti q0 q1) motive (λ _ → Cup3)
-            | wtrue => cup3 i1 i0 i2 q1 q0 q2
+            | wtrue => cup3 n1 n0 n2 l1 l0 l2 q1 q0 q2
             | wfalse => c)
 
 def swap3-12 : run internal Π (+ c : Cup3) → Cup3 :=
   λ (+ c : Cup3) →
     match c motive (λ _ → Cup3)
-      | cup3 i0 i1 i2 q0 q1 q2 =>
+      | cup3 n0 n1 n2 l0 l1 l2 q0 q1 q2 =>
           (match (lti q1 q2) motive (λ _ → Cup3)
-            | wtrue => cup3 i0 i2 i1 q0 q2 q1
+            | wtrue => cup3 n0 n2 n1 l0 l2 l1 q0 q2 q1
+            | wfalse => c)
+
+def swap3-01b : run internal Π (+ c : Cup3) → Cup3 :=
+  λ (+ c : Cup3) →
+    match c motive (λ _ → Cup3)
+      | cup3 n0 n1 n2 l0 l1 l2 q0 q1 q2 =>
+          (match (lti q0 q1) motive (λ _ → Cup3)
+            | wtrue => cup3 n1 n0 n2 l1 l0 l2 q1 q0 q2
             | wfalse => c)
 
 def emit-cup3 : run internal Π (+ alc : WBool) → Π (+ c : Cup3) → Bytes :=
   λ (+ alc : WBool) → λ (+ c : Cup3) →
     match c motive (λ _ → Bytes)
-      | cup3 i0 i1 i2 _ _ _ => emit-ok-3 alc i0 i1 i2
+      | cup3 n0 n1 n2 l0 l1 l2 _ _ _ => emit-ok-3 alc n0 n1 n2 l0 l1 l2
 
-def sort-emit-3 : run internal Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) → Bytes :=
-  λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ i1 : U8) → λ (+ i2 : U8) → λ (+ q0 : U32) → λ (+ q1 : U32) → λ (+ q2 : U32) →
-    emit-cup3 alc (swap3-01 (swap3-12 (swap3-01 (cup3 i0 i1 i2 q0 q1 q2))))
+def sort-emit-3 : run internal Π (+ alc : WBool) → Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) → Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) → Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) → Bytes :=
+  λ (+ alc : WBool) → λ (+ n0 : Bytes) → λ (+ n1 : Bytes) → λ (+ n2 : Bytes) → λ (+ l0 : U8) → λ (+ l1 : U8) → λ (+ l2 : U8) → λ (+ q0 : U32) → λ (+ q1 : U32) → λ (+ q2 : U32) →
+    emit-cup3 alc (swap3-01b (swap3-12 (swap3-01a (cup3 n0 n1 n2 l0 l1 l2 q0 q1 q2))))
 
 def swap4-01 : run internal Π (+ c : Cup4) → Cup4 :=
   λ (+ c : Cup4) →
     match c motive (λ _ → Cup4)
-      | cup4 i0 i1 i2 i3 q0 q1 q2 q3 =>
+      | cup4 n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3 =>
           (match (lti q0 q1) motive (λ _ → Cup4)
-            | wtrue => cup4 i1 i0 i2 i3 q1 q0 q2 q3
+            | wtrue => cup4 n1 n0 n2 n3 l1 l0 l2 l3 q1 q0 q2 q3
             | wfalse => c)
 
 def swap4-12 : run internal Π (+ c : Cup4) → Cup4 :=
   λ (+ c : Cup4) →
     match c motive (λ _ → Cup4)
-      | cup4 i0 i1 i2 i3 q0 q1 q2 q3 =>
+      | cup4 n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3 =>
           (match (lti q1 q2) motive (λ _ → Cup4)
-            | wtrue => cup4 i0 i2 i1 i3 q0 q2 q1 q3
+            | wtrue => cup4 n0 n2 n1 n3 l0 l2 l1 l3 q0 q2 q1 q3
             | wfalse => c)
 
 def swap4-23 : run internal Π (+ c : Cup4) → Cup4 :=
   λ (+ c : Cup4) →
     match c motive (λ _ → Cup4)
-      | cup4 i0 i1 i2 i3 q0 q1 q2 q3 =>
+      | cup4 n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3 =>
           (match (lti q2 q3) motive (λ _ → Cup4)
-            | wtrue => cup4 i0 i1 i3 i2 q0 q1 q3 q2
+            | wtrue => cup4 n0 n1 n3 n2 l0 l1 l3 l2 q0 q1 q3 q2
             | wfalse => c)
 
 def emit-cup4 : run internal Π (+ alc : WBool) → Π (+ c : Cup4) → Bytes :=
   λ (+ alc : WBool) → λ (+ c : Cup4) →
     match c motive (λ _ → Bytes)
-      | cup4 i0 i1 i2 i3 _ _ _ _ => emit-ok-4 alc i0 i1 i2 i3
+      | cup4 n0 n1 n2 n3 l0 l1 l2 l3 _ _ _ _ => emit-ok-4 alc n0 n1 n2 n3 l0 l1 l2 l3
 
-def sort-emit-4 : run internal Π (+ alc : WBool) → Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ i3 : U8) → Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) → Π (+ q3 : U32) → Bytes :=
-  λ (+ alc : WBool) → λ (+ i0 : U8) → λ (+ i1 : U8) → λ (+ i2 : U8) → λ (+ i3 : U8) → λ (+ q0 : U32) → λ (+ q1 : U32) → λ (+ q2 : U32) → λ (+ q3 : U32) →
-    emit-cup4 alc (swap4-01 (swap4-12 (swap4-01 (swap4-23 (swap4-12 (swap4-01 (cup4 i0 i1 i2 i3 q0 q1 q2 q3)))))))
+def sort-emit-4 : run internal Π (+ alc : WBool) → Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) → Π (+ n3 : Bytes) → Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) → Π (+ l3 : U8) → Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) → Π (+ q3 : U32) → Bytes :=
+  λ (+ alc : WBool) → λ (+ n0 : Bytes) → λ (+ n1 : Bytes) → λ (+ n2 : Bytes) → λ (+ n3 : Bytes) → λ (+ l0 : U8) → λ (+ l1 : U8) → λ (+ l2 : U8) → λ (+ l3 : U8) → λ (+ q0 : U32) → λ (+ q1 : U32) → λ (+ q2 : U32) → λ (+ q3 : U32) →
+    emit-cup4 alc (swap4-01 (swap4-12 (swap4-01 (swap4-23 (swap4-12 (swap4-01 (cup4 n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3)))))))
 
 -- General 5..16 sort and join (used on 16-slot Adds).
 def swap-at : run internal Π (+ a : Adds) → Π (+ j : U8) → Π (+ n : U8) → Π (+ id0 : U8) → Π (+ q0 : U32) → Π (+ id1 : U8) → Π (+ q1 : U32) → Adds :=
@@ -1315,13 +1433,21 @@ def finish-cup : run internal Π (+ type-ok : WBool) → Π (+ cup : Adds) → �
 
 -- Scalar-accumulator Accept-Additions loop for the first 4 poured additions;
 -- spills seamlessly into 16-slot Adds on a 5th poured addition.
+def sort-cup2 : run internal Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ q0 : U32) → Π (+ q1 : U32) → Cup2 :=
+  λ (+ n0 : Bytes) → λ (+ n1 : Bytes) → λ (+ l0 : U8) → λ (+ l1 : U8) → λ (+ q0 : U32) → λ (+ q1 : U32) →
+    match (lti q0 q1) motive (λ _ → Cup2)
+      | wtrue => cup2 n1 n0 l1 l0
+      | wfalse => cup2 n0 n1 l0 l1
+
 def finish-cup4 : run internal
   Π (+ n : U8) → Π (+ alc : WBool) →
-  Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ i3 : U8) →
+  Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) → Π (+ n3 : Bytes) →
+  Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) → Π (+ l3 : U8) →
   Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) → Π (+ q3 : U32) →
   Π (+ body : Slice) → Bytes :=
   λ (+ n : U8) → λ (+ alc : WBool) →
-  λ (+ i0 : U8) → λ (+ i1 : U8) → λ (+ i2 : U8) → λ (+ i3 : U8) →
+  λ (+ n0 : Bytes) → λ (+ n1 : Bytes) → λ (+ n2 : Bytes) → λ (+ n3 : Bytes) →
+  λ (+ l0 : U8) → λ (+ l1 : U8) → λ (+ l2 : U8) → λ (+ l3 : U8) →
   λ (+ q0 : U32) → λ (+ q1 : U32) → λ (+ q2 : U32) → λ (+ q3 : U32) →
   λ (+ body : Slice) →
     match (sliceEq body b"stop") motive (λ _ → Bytes)
@@ -1331,32 +1457,39 @@ def finish-cup4 : run internal
             | wtrue => ok-response alc b"black"
             | wfalse =>
                 (match (eqi n (toU8 1)) motive (λ _ → Bytes)
-                  | wtrue => emit-ok-1 alc i0
+                  | wtrue => emit-ok-1 alc n0 l0
                   | wfalse =>
                       (match (eqi n (toU8 2)) motive (λ _ → Bytes)
-                        | wtrue =>
-                            (match (lti q0 q1) motive (λ _ → Bytes)
-                              | wtrue => emit-ok-2 alc i1 i0
-                              | wfalse => emit-ok-2 alc i0 i1)
+                        | wtrue => emit-ok-2 alc (sort-cup2 n0 n1 l0 l1 q0 q1)
                         | wfalse =>
                             (match (eqi n (toU8 3)) motive (λ _ → Bytes)
-                              | wtrue => sort-emit-3 alc i0 i1 i2 q0 q1 q2
-                              | wfalse => sort-emit-4 alc i0 i1 i2 i3 q0 q1 q2 q3))))
+                              | wtrue => sort-emit-3 alc n0 n1 n2 l0 l1 l2 q0 q1 q2
+                              | wfalse => sort-emit-4 alc n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3))))
 
-def make-item : run internal Π (+ id : U8) → Π (+ q : U32) → Item :=
-  λ (+ id : U8) → λ (+ q : U32) →
-    match (eqi id (toU8 0)) motive (λ _ → Item)
-      | wtrue => item-bad
-      | wfalse =>
-          (match (eqi q (toU32 0)) motive (λ _ → Item)
-            | wtrue => item-zero
-            | wfalse => item-pour id q (is-alcohol id))
+def make-item-hit : run internal Π (+ nm : Bytes) → Π (+ ln : U8) → Π (+ alc : WBool) → Π (+ q : U32) → Item :=
+  λ (+ nm : Bytes) → λ (+ ln : U8) → λ (+ alc : WBool) → λ (+ q : U32) →
+    match (eqi q (toU32 0)) motive (λ _ → Item)
+      | wtrue => item-zero
+      | wfalse => item-pour nm ln q alc
 
-def parse-item-id-q : run internal Π (+ id : U8) → Π (+ params : Slice) → Item :=
-  λ (+ id : U8) → λ (+ params : Slice) →
-    match (eqi id (toU8 0)) motive (λ _ → Item)
-      | wtrue => item-bad
-      | wfalse => make-item id (resolve-params params)
+def parse-item-with-hit : run internal Π (+ hit : MenuHit) → Π (+ has-semi : WBool) → Π (+ params : Slice) → Item :=
+  λ (+ hit : MenuHit) → λ (+ has-semi : WBool) → λ (+ params : Slice) →
+    match hit motive (λ _ → Item)
+      | mh-none => item-bad
+      | mh-ok nm ln alc =>
+          (match has-semi motive (λ _ → Item)
+            | wtrue => make-item-hit nm ln alc (resolve-params params)
+            | wfalse => item-pour nm ln (toU32 1000000) alc)
+
+def pick-item-name : run internal Π (+ name : Slice) → Π (+ has-semi : WBool) → Slice :=
+  λ (+ name : Slice) → λ (+ has-semi : WBool) →
+    match has-semi motive (λ _ → Slice)
+      | wtrue => rtrim-fast name
+      | wfalse => name
+
+def parse-item-split : run internal Π (+ name : Slice) → Π (+ params : Slice) → Π (+ has-semi : WBool) → Item :=
+  λ (+ name : Slice) → λ (+ params : Slice) → λ (+ has-semi : WBool) →
+    parse-item-with-hit (menu-hit (pick-item-name name has-semi)) has-semi params
 
 def parse-item-trimmed : run internal Π (+ item : Slice) → Item :=
   λ (+ item : Slice) →
@@ -1365,9 +1498,7 @@ def parse-item-trimmed : run internal Π (+ item : Slice) → Item :=
       | wfalse =>
           (match (cut-semi item) motive (λ _ → Item)
             | sp-pair name params =>
-                (match (eqi (sliceLen name) (sliceLen item)) motive (λ _ → Item)
-                  | wtrue => make-item (menu-index item) (toU32 1000000)
-                  | wfalse => parse-item-id-q (menu-index (rtrim-fast name)) params))
+                parse-item-split name params (lti (sliceLen name) (sliceLen item)))
 
 def parse-item : run internal Π (+ raw : Slice) → Item :=
   λ (+ raw : Slice) → parse-item-trimmed (trim-fast raw)
@@ -1378,37 +1509,39 @@ def cut-comma : run internal Π (+ s : Slice) → SpPair :=
 def parse-adds4 : run internal
   Π (fuel : Nat) → Π (+ s : Slice) →
   Π (+ n : U8) → Π (+ alc : WBool) →
-  Π (+ i0 : U8) → Π (+ i1 : U8) → Π (+ i2 : U8) → Π (+ i3 : U8) →
+  Π (+ n0 : Bytes) → Π (+ n1 : Bytes) → Π (+ n2 : Bytes) → Π (+ n3 : Bytes) →
+  Π (+ l0 : U8) → Π (+ l1 : U8) → Π (+ l2 : U8) → Π (+ l3 : U8) →
   Π (+ q0 : U32) → Π (+ q1 : U32) → Π (+ q2 : U32) → Π (+ q3 : U32) →
   CupRes :=
   λ (fuel : Nat) → λ (+ s : Slice) →
   λ (+ n : U8) → λ (+ alc : WBool) →
-  λ (+ i0 : U8) → λ (+ i1 : U8) → λ (+ i2 : U8) → λ (+ i3 : U8) →
+  λ (+ n0 : Bytes) → λ (+ n1 : Bytes) → λ (+ n2 : Bytes) → λ (+ n3 : Bytes) →
+  λ (+ l0 : U8) → λ (+ l1 : U8) → λ (+ l2 : U8) → λ (+ l3 : U8) →
   λ (+ q0 : U32) → λ (+ q1 : U32) → λ (+ q2 : U32) → λ (+ q3 : U32) →
     match fuel motive (λ _ → CupRes)
-      | 0 => cr-small n alc i0 i1 i2 i3 q0 q1 q2 q3
+      | 0 => cr-small n alc n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3
       | suc f1 =>
           (match (eqi (sliceLen s) (toU64 0)) motive (λ _ → CupRes)
-            | wtrue => cr-small n alc i0 i1 i2 i3 q0 q1 q2 q3
+            | wtrue => cr-small n alc n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3
             | wfalse =>
                 (match (cut-comma s) motive (λ _ → CupRes)
                   | sp-pair hd rest =>
                       (match (parse-item hd) motive (λ _ → CupRes)
-                        | item-empty => parse-adds4 f1 rest n alc i0 i1 i2 i3 q0 q1 q2 q3
+                        | item-empty => parse-adds4 f1 rest n alc n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3
                         | item-bad => cr-bad
-                        | item-zero => parse-adds4 f1 rest n alc i0 i1 i2 i3 q0 q1 q2 q3
-                        | item-pour id q alc1 =>
+                        | item-zero => parse-adds4 f1 rest n alc n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3
+                        | item-pour nm ln q alc1 =>
                             (match (eqi n (toU8 0)) motive (λ _ → CupRes)
-                              | wtrue => parse-adds4 f1 rest (toU8 1) (or-bool alc alc1) id i1 i2 i3 q q1 q2 q3
+                              | wtrue => parse-adds4 f1 rest (toU8 1) (or-bool alc alc1) nm n1 n2 n3 ln l1 l2 l3 q q1 q2 q3
                               | wfalse =>
                                   (match (eqi n (toU8 1)) motive (λ _ → CupRes)
-                                    | wtrue => parse-adds4 f1 rest (toU8 2) (or-bool alc alc1) i0 id i2 i3 q0 q q2 q3
+                                    | wtrue => parse-adds4 f1 rest (toU8 2) (or-bool alc alc1) n0 nm n2 n3 l0 ln l2 l3 q0 q q2 q3
                                     | wfalse =>
                                         (match (eqi n (toU8 2)) motive (λ _ → CupRes)
-                                          | wtrue => parse-adds4 f1 rest (toU8 3) (or-bool alc alc1) i0 i1 id i3 q0 q1 q q3
+                                          | wtrue => parse-adds4 f1 rest (toU8 3) (or-bool alc alc1) n0 n1 nm n3 l0 l1 ln l3 q0 q1 q q3
                                           | wfalse =>
                                               (match (eqi n (toU8 3)) motive (λ _ → CupRes)
-                                                | wtrue => parse-adds4 f1 rest (toU8 4) (or-bool alc alc1) i0 i1 i2 id q0 q1 q2 q
+                                                | wtrue => parse-adds4 f1 rest (toU8 4) (or-bool alc alc1) n0 n1 n2 nm l0 l1 l2 ln q0 q1 q2 q
                                                 | wfalse => cr-overflow)))))))
 
 def run-adds-single : run internal Π (+ aa-trimmed : Slice) → Π (+ body : Slice) → Bytes :=
@@ -1421,11 +1554,12 @@ def run-adds-single : run internal Π (+ aa-trimmed : Slice) → Π (+ body : Sl
       | wfalse =>
           (match (parse-adds4 (toNat (sliceLen aa-trimmed)) aa-trimmed
                     (toU8 0) wfalse
+                    b"" b"" b"" b""
                     (toU8 0) (toU8 0) (toU8 0) (toU8 0)
                     (toU32 0) (toU32 0) (toU32 0) (toU32 0)) motive (λ _ → Bytes)
             | cr-bad => not-acceptable
             | cr-overflow => finish-cup wtrue (parse-adds (toNat (sliceLen aa-trimmed)) aa-trimmed adds-empty) body
-            | cr-small n alc i0 i1 i2 i3 q0 q1 q2 q3 => finish-cup4 n alc i0 i1 i2 i3 q0 q1 q2 q3 body)
+            | cr-small n alc n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3 => finish-cup4 n alc n0 n1 n2 n3 l0 l1 l2 l3 q0 q1 q2 q3 body)
 
 def type-matches : run internal Π (+ v : Slice) → WBool :=
   λ (+ v : Slice) →
@@ -1642,38 +1776,41 @@ def pot-digits : run internal Π (+ d : Slice) → PotKind :=
             | wtrue => pk-none
             | wfalse => pot-digits-walk (toNat (sliceLen d)) d (toU64 0) wfalse)
 
-def pot-from-tail : run internal Π (+ suffix : Slice) → PotKind :=
+def pot-tail-digits : run internal Π (+ suffix : Slice) → Slice :=
   λ (+ suffix : Slice) →
-    match (starts-with suffix b"pot-") motive (λ _ → PotKind)
-      | wtrue => pot-digits (slice suffix (toU64 4) (subi (sliceLen suffix) (toU64 4)))
-      | wfalse => pk-none
+    match (starts-with suffix b"pot-") motive (λ _ → Slice)
+      | wtrue => slice suffix (toU64 4) (subi (sliceLen suffix) (toU64 4))
+      | wfalse => b""
 
-def pot-from-path : run internal Π (+ path : Slice) → PotKind :=
-  λ (+ path : Slice) →
-    match (starts-with path b"/pot-") motive (λ _ → PotKind)
-      | wtrue => pot-digits (slice path (toU64 5) (subi (sliceLen path) (toU64 5)))
-      | wfalse => pk-none
-
-def pot-from-uri-after : run internal Π (+ after : Slice) → PotKind :=
+def pot-uri-after-digits : run internal Π (+ after : Slice) → Slice :=
   λ (+ after : Slice) →
-    match (starts-with after b"//") motive (λ _ → PotKind)
-      | wtrue => pot-from-tail (sliceAfter (slice after (toU64 2) (subi (sliceLen after) (toU64 2))) (toU8 47))
-      | wfalse => pk-none
+    match (starts-with after b"//") motive (λ _ → Slice)
+      | wtrue => pot-tail-digits (sliceAfter (slice after (toU64 2) (subi (sliceLen after) (toU64 2))) (toU8 47))
+      | wfalse => b""
 
-def pot-from-uri : run internal Π (+ target : Slice) → PotKind :=
+def pot-uri-digits : run internal Π (+ target : Slice) → Slice :=
   λ (+ target : Slice) →
-    match (scheme-ok (sliceUntil target (toU8 58))) motive (λ _ → PotKind)
-      | wtrue => pot-from-uri-after (sliceAfter target (toU8 58))
-      | wfalse => pk-none
+    match (scheme-ok (sliceUntil target (toU8 58))) motive (λ _ → Slice)
+      | wtrue => pot-uri-after-digits (sliceAfter target (toU8 58))
+      | wfalse => b""
+
+def pot-path-digits : run internal Π (+ path : Slice) → Slice :=
+  λ (+ path : Slice) →
+    match (starts-with path b"/pot-") motive (λ _ → Slice)
+      | wtrue => slice path (toU64 5) (subi (sliceLen path) (toU64 5))
+      | wfalse => b""
+
+def pot-digits-slice : run internal Π (+ target : Slice) → Slice :=
+  λ (+ target : Slice) →
+    match (sliceGet target (toU64 0)) motive (λ _ → Slice)
+      | wsome c =>
+          (match (eqi c (toU8 47)) motive (λ _ → Slice)
+            | wtrue => pot-path-digits target
+            | wfalse => pot-uri-digits target)
+      | wnone => b""
 
 def pot-of : run internal Π (+ target : Slice) → PotKind :=
-  λ (+ target : Slice) →
-    match (sliceGet target (toU64 0)) motive (λ _ → PotKind)
-      | wsome c =>
-          (match (eqi c (toU8 47)) motive (λ _ → PotKind)
-            | wtrue => pot-from-path target
-            | wfalse => pot-from-uri target)
-      | wnone => pk-none
+  λ (+ target : Slice) → pot-digits (pot-digits-slice target)
 
 def answer-target : run internal Π (fuel : Nat) → Π (+ method : Slice) → Π (+ target : Slice) → Π (+ rest : Slice) → Bytes :=
   λ (fuel : Nat) → λ (+ method : Slice) → λ (+ target : Slice) → λ (+ rest : Slice) →
