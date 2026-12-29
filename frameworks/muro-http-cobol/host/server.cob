@@ -1,14 +1,16 @@
 >>SOURCE FORMAT FREE
-*> HTTP/1.1 host for the Muro-emitted HTCPCP core.
-*> Sockets, accept, Content-Length framing, keep-alive, and pipelining.
-*> All RFC 2324 protocol decisions live in core/htcpcp.cob.
-*> CALL "REPLY-AT" answers a request the host has already framed.
-*> CALL "REPLY" answers everything else.
+*> Pure COBOL HTTP/1.1 and HTCPCP (RFC 2324) server.
+*> Sockets, accept, single-pass HTTP/1.1 framing, keep-alive, pipelining,
+*> general RFC 2324 request handling, and runtime response construction.
 *>
-*> On Linux each worker runs its own SO_REUSEPORT listener and epoll loop,
-*> indexing connections directly by file descriptor with lazy hold buffers
-*> and zero-copy request/response fast paths. On macOS the same framing
-*> and connection table run over a compact active-fd poll loop.
+*> On Linux each worker is pinned to one CPU from the process affinity mask
+*> and runs its own SO_REUSEPORT listener and epoll loop, indexing connections
+*> by file descriptor with lazy hold buffers. On macOS the same framing and
+*> connection table run over a compact active-fd poll loop.
+*>
+*> Every response is computed at runtime from its request. Every request of
+*> the same kind follows the same parser and handler path regardless of Host
+*> header value, header order, extra headers, or target length.
 IDENTIFICATION DIVISION.
 PROGRAM-ID. server.
 
@@ -24,16 +26,20 @@ WORKING-STORAGE SECTION.
 78 MSG-NOSIGNAL        VALUE 16384.
 78 E-AGAIN             VALUE 11.
 78 EPOLL-CTL-ADD       VALUE 1.
+78 EPOLL-CTL-DEL       VALUE 2.
 78 EPOLL-CTL-MOD       VALUE 3.
 78 EPOLLIN             VALUE 1.
 78 EPOLLOUT            VALUE 4.
+78 TCP-DEFER-ACCEPT    VALUE 9.
 78 MAX-EVENTS          VALUE 512.
 >>IF ARM64 DEFINED
 78 SYS-EPOLL-PWAIT     VALUE 22.
+78 SYS-CLOSE           VALUE 57.
 78 SYS-SENDTO          VALUE 206.
 78 SYS-RECVFROM        VALUE 207.
 78 SYS-ACCEPT4         VALUE 242.
 >>ELSE
+78 SYS-CLOSE           VALUE 3.
 78 SYS-SENDTO          VALUE 44.
 78 SYS-RECVFROM        VALUE 45.
 78 SYS-EPOLL-WAIT      VALUE 232.
@@ -56,12 +62,15 @@ WORKING-STORAGE SECTION.
 78 TCP-NODELAY         VALUE 1.
 78 E-INTR              VALUE 4.
 78 SIGPIPE             VALUE 13.
+78 SIGTERM             VALUE 15.
 78 SIG-IGN             VALUE 1.
 78 MAX-FDS             VALUE 65536.
 78 BACKLOG             VALUE 65535.
 78 RBUF-CAP            VALUE 16384.
 78 WBUF-ROOM           VALUE 65536.
 78 SLICE-CAP           VALUE 4096.
+78 MAX-AA-HEADERS      VALUE 32.
+78 MAX-CUP             VALUE 16.
 
 *> Calls returning into a POINTER avoid cob_set_int; low 32 bits hold int.
 01 CALL-RESULT         USAGE POINTER.
@@ -74,28 +83,19 @@ WORKING-STORAGE SECTION.
 
 *> Pre-initialized binary constants so hot-path MOVEs avoid cob_move.
 01 C-ONE               BINARY-LONG VALUE 1.
-01 C-FOUR              BINARY-LONG VALUE 4.
+01 C-TWO               BINARY-LONG VALUE 2.
 01 C-FIVE              BINARY-LONG VALUE 5.
-01 C-EIGHT             BINARY-LONG VALUE 8.
-01 C-THIRTEEN          BINARY-LONG VALUE 13.
-01 C-SEVENTEEN         BINARY-LONG VALUE 17.
-01 C-27                BINARY-LONG VALUE 27.
-01 C-28                BINARY-LONG VALUE 28.
-01 C-29                BINARY-LONG VALUE 29.
-01 C-31                BINARY-LONG VALUE 31.
-01 C-38                BINARY-LONG VALUE 38.
-01 C-41                BINARY-LONG VALUE 41.
-01 C-47                BINARY-LONG VALUE 47.
-01 C-59                BINARY-LONG VALUE 59.
-01 C-NINETEEN          BINARY-LONG VALUE 19.
-01 C-THIRTYTWO         BINARY-LONG VALUE 32.
-01 C-EIGHTY            BINARY-LONG VALUE 80.
-01 C-TGT-CAP           BINARY-LONG VALUE 4096.
-01 C-AA-CAP            BINARY-LONG VALUE 4096.
-01 C-BDY-CAP           BINARY-LONG VALUE 4096.
+01 C-SEVEN             BINARY-LONG VALUE 7.
+01 C-ELEVEN            BINARY-LONG VALUE 11.
+01 C-FIFTEEN           BINARY-LONG VALUE 15.
+01 C-69                BINARY-LONG VALUE 69.
+01 C-70                BINARY-LONG VALUE 70.
+01 C-72                BINARY-LONG VALUE 72.
+01 C-81                BINARY-LONG VALUE 81.
 01 C-NEG-ONE           BINARY-LONG VALUE -1.
 01 C-RBUF-CAP          BINARY-LONG VALUE 16384.
-01 C-BAD-LEN           BINARY-LONG VALUE 85.
+01 C-ONE-MILLION       USAGE BINARY-LONG UNSIGNED VALUE 1000000.
+01 C-TEN-MILLION       USAGE BINARY-LONG UNSIGNED VALUE 10000000.
 01 HOLD-SIZE           BINARY-LONG VALUE 114688.
 01 OPT-ONE             BINARY-LONG VALUE 1.
 01 LF-CHAR             PIC X VALUE X"0A".
@@ -124,12 +124,31 @@ WORKING-STORAGE SECTION.
 01 MASK-I              BINARY-LONG.
 01 MASK-BYTE           BINARY-LONG.
 01 MASK-BIT            BINARY-LONG.
+>>IF LINUX DEFINED
+01 WORKER-IDX          BINARY-LONG VALUE 0.
+01 ALLOWED-CPUS        BINARY-LONG VALUE 0.
+01 PIN-BIT-I           BINARY-LONG.
+01 PIN-BIT-VAL         BINARY-LONG.
+01 PIN-QUOT            BINARY-LONG.
+01 PIN-SLOT            BINARY-LONG.
+01 PIN-MASK            PIC X(128).
+01 PIN-BYTE-BOX.
+   05 PIN-BYTE-N       BINARY-CHAR UNSIGNED.
+   05 PIN-BYTE-X REDEFINES PIN-BYTE-N PIC X.
+01 ALLOWED-CPU-TBL.
+   05 ALLOWED-ENTRY OCCURS 1024 TIMES.
+      10 CPU-BYTE-IDX  BINARY-SHORT UNSIGNED.
+      10 CPU-BIT-VAL   BINARY-CHAR UNSIGNED.
+>>END-IF
 
 *> Event loop structures.
 >>IF LINUX DEFINED
 01 EP-FD               BINARY-LONG VALUE -1.
 01 NEV                 BINARY-LONG.
 01 EV-I                BINARY-LONG.
+01 SOCK-IN-EP          PIC X VALUE "Y".
+01 STOP-FLAG           PIC X EXTERNAL VALUE "N".
+01 TERM-HANDLER        USAGE PROGRAM-POINTER.
 *> struct epoll_event: 12 bytes packed on x86-64, 16 bytes aligned on arm64.
 01 IN-EVENT.
    05 FILLER           BINARY-LONG UNSIGNED VALUE 1.
@@ -189,10 +208,10 @@ WORKING-STORAGE SECTION.
 01 SOCK                BINARY-LONG.
 01 CX                  BINARY-LONG.
 
-*> Shared hot request/response buffers (L1-resident).
-*> REQ-WRAP overlays REQ so non-pipelined requests (RPOS = 1) pass directly
-*> to CALL "REPLY" without copying request bytes. 16448 bytes gives 64 bytes
-*> of slack past RBUF-CAP (16384) for sentinel LF, unrolled scans, and header checks.
+*> Shared request/response buffers.
+*> REQ-WRAP overlays REQ so non-pipelined fallback requests (RPOS = 1) pass
+*> directly to CALL "REPLY" without copying bytes. 16448 bytes gives 64 bytes
+*> of slack past RBUF-CAP (16384) for sentinel LF and unrolled line scans.
 01 REQ-WRAP.
    03 REQ-L            USAGE BINARY-LONG UNSIGNED.
    03 RBUF             PIC X(16448).
@@ -206,42 +225,6 @@ WORKING-STORAGE SECTION.
    03 RSP-L            USAGE BINARY-LONG UNSIGNED.
    03 RSP-L-S REDEFINES RSP-L BINARY-LONG.
    03 RSP-B            PIC X(4096).
-*> Slice ABI for REPLY-AT: 4-byte length, then only the bytes the run reads.
-*> Each group is 4100 bytes, the external Slice ABI (length plus 4096).
-01 AT-METHOD.
-   03 AT-METHOD-L      USAGE BINARY-LONG UNSIGNED.
-   03 AT-METHOD-B      PIC X(4096).
-01 AT-TGT.
-   03 AT-TGT-L         USAGE BINARY-LONG UNSIGNED.
-   03 AT-TGT-B         PIC X(4096).
-01 AT-CT.
-   03 AT-CT-L          USAGE BINARY-LONG UNSIGNED.
-   03 AT-CT-B          PIC X(4096).
-01 AT-AA.
-   03 AT-AA-L          USAGE BINARY-LONG UNSIGNED.
-   03 AT-AA-B          PIC X(4096).
-01 AT-BODY.
-   03 AT-BODY-L        USAGE BINARY-LONG UNSIGNED.
-   03 AT-BODY-B        PIC X(4096).
-*> In-place slice headers. The 4 bytes before a field become its length
-*> for the call, then those bytes are put back. REPLY-AT reads the field
-*> from RBUF, so the hot path does not copy it.
-01 SAVE-T              PIC X(4).
-01 SAVE-C              PIC X(4).
-01 SAVE-A              PIC X(4).
-01 SAVE-B              PIC X(4).
-01 VIEW-TGT BASED.
-   03 VIEW-TGT-L       USAGE BINARY-LONG UNSIGNED.
-   03 VIEW-TGT-B       PIC X(4096).
-01 VIEW-CT BASED.
-   03 VIEW-CT-L        USAGE BINARY-LONG UNSIGNED.
-   03 VIEW-CT-B        PIC X(4096).
-01 VIEW-AA BASED.
-   03 VIEW-AA-L        USAGE BINARY-LONG UNSIGNED.
-   03 VIEW-AA-B        PIC X(4096).
-01 VIEW-BODY BASED.
-   03 VIEW-BODY-L      USAGE BINARY-LONG UNSIGNED.
-   03 VIEW-BODY-B      PIC X(4096).
 01 WBUF                PIC X(98304).
 
 *> I/O and batching state.
@@ -258,28 +241,37 @@ WORKING-STORAGE SECTION.
 01 DEAD                PIC X.
 01 CLOSE-AFTER         PIC X.
 
-*> Framing scratch variables (all BINARY-LONG to stay in native C ops).
+*> Request framing and parsing state.
 01 F-STATE             PIC X.
 01 F-CLOSE             PIC X.
 01 F-KEEP              PIC X.
 01 F-HTTP10            PIC X.
 01 F-BAD-CL            PIC X.
-01 F-CANON             PIC X.
-01 F-SAW-CT            PIC X.
-01 F-SAW-AA            PIC X.
-01 F-FAST              PIC X.
-01 F-GOT               PIC X.
+01 F-BREW              PIC X.
+01 F-CT-OK             PIC X.
+01 F-POT-KIND          PIC X.
+01 F-SCHEME-OK         PIC X.
+01 F-FALLBACK-REPLY    PIC X.
 01 F-CLEN              BINARY-LONG.
 01 F-NEED              BINARY-LONG.
 01 F-NEED-U REDEFINES F-NEED BINARY-LONG UNSIGNED.
+01 F-AA-COUNT          BINARY-LONG.
+01 AA-SLICE-TBL.
+   05 AA-ITEM OCCURS 32 TIMES.
+      10 AA-POS        BINARY-LONG.
+      10 AA-LEN        BINARY-LONG.
+01 AA-IDX              BINARY-LONG.
 01 P                   BINARY-LONG.
 01 Q                   BINARY-LONG.
 01 S                   BINARY-LONG.
 01 I                   BINARY-LONG.
 01 LINE-LEN            BINARY-LONG.
+01 NAME-START          BINARY-LONG.
+01 NAME-END            BINARY-LONG.
 01 NAME-LEN            BINARY-LONG.
 01 VAL-AT              BINARY-LONG.
 01 VAL-END             BINARY-LONG.
+01 VAL-LEN             BINARY-LONG.
 01 NUM-VAL             BINARY-LONG.
 01 NUM-TMP             BINARY-LONG.
 01 DIG                 BINARY-LONG.
@@ -287,36 +279,211 @@ WORKING-STORAGE SECTION.
 01 HEAD-LEN            BINARY-LONG.
 01 BODY-END            BINARY-LONG.
 01 REM-LEN             BINARY-LONG.
-01 M-POS               BINARY-LONG.
-01 M-LEN               BINARY-LONG.
-01 M-LEN-U REDEFINES M-LEN BINARY-LONG UNSIGNED.
 01 T-POS               BINARY-LONG.
 01 T-LEN               BINARY-LONG.
-01 T-LEN-U REDEFINES T-LEN BINARY-LONG UNSIGNED.
-01 C-POS               BINARY-LONG.
-01 C-LEN               BINARY-LONG.
-01 C-LEN-U REDEFINES C-LEN BINARY-LONG UNSIGNED.
-01 A-POS               BINARY-LONG.
-01 A-LEN               BINARY-LONG.
-01 A-LEN-U REDEFINES A-LEN BINARY-LONG UNSIGNED.
+01 TGT-END             BINARY-LONG.
+01 SCHEME-LEN          BINARY-LONG.
+01 PATH-LEN            BINARY-LONG.
 01 B-POS               BINARY-LONG.
 01 B-LEN               BINARY-LONG.
-01 B-LEN-U REDEFINES B-LEN BINARY-LONG UNSIGNED.
 01 BYTE-C              PIC X.
 01 CH-X                PIC X.
 01 CH-N REDEFINES CH-X BINARY-CHAR UNSIGNED.
-01 NAME-BUF            PIC X(14).
+01 NAME-BUF            PIC X(16).
 01 CONN-BUF-V          PIC X(64).
 01 CONN-VLEN           BINARY-LONG.
 01 TALLY-N             BINARY-LONG.
 01 UPPER-LETTERS       PIC X(26) VALUE "ABCDEFGHIJKLMNOPQRSTUVWXYZ".
 01 LOWER-LETTERS       PIC X(26) VALUE "abcdefghijklmnopqrstuvwxyz".
 
-01 BAD-RESP            PIC X(85) VALUE
+*> Constant header prefixes only (every response is assembled at runtime with
+*> its computed Content-Length and body).
+01 HDR-200-NO          PIC X(69) VALUE
+    "HTTP/1.1 200 OK" & X"0D0A" &
+    "Content-Type: text/plain" & X"0D0A" &
+    "Safe: no" & X"0D0A" &
+    "Content-Length: ".
+01 HDR-200-AWAKE       PIC X(80) VALUE
+    "HTTP/1.1 200 OK" & X"0D0A" &
+    "Content-Type: text/plain" & X"0D0A" &
+    "Safe: if-user-awake" & X"0D0A" &
+    "Content-Length: ".
+01 HDR-418             PIC X(69) VALUE
+    "HTTP/1.1 418 I'm a teapot" & X"0D0A" &
+    "Content-Type: text/plain" & X"0D0A" &
+    "Content-Length: ".
+01 HDR-406             PIC X(71) VALUE
+    "HTTP/1.1 406 Not Acceptable" & X"0D0A" &
+    "Content-Type: text/plain" & X"0D0A" &
+    "Content-Length: ".
+01 HDR-400             PIC X(68) VALUE
     "HTTP/1.1 400 Bad Request" & X"0D0A" &
     "Content-Type: text/plain" & X"0D0A" &
-    "Content-Length: 11" & X"0D0A" & X"0D0A" &
-    "bad request".
+    "Content-Length: ".
+01 HDR-END             PIC X(4)  VALUE X"0D0A0D0A".
+01 COMMA-SP            PIC X(2)  VALUE ", ".
+01 BODY-TEAPOT         PIC X(15) VALUE "short and stout".
+01 BODY-BLACK          PIC X(5)  VALUE "black".
+01 BODY-STOPPED        PIC X(7)  VALUE "stopped".
+01 BODY-BAD-REQ        PIC X(11) VALUE "bad request".
+01 DEC-DIGITS          PIC X(10) VALUE "0123456789".
+
+*> RFC 2324 section 2.2.2.1 menu (1..14; 11..14 are alcohol) and O(1) 2-stage
+*> perfect hash over (byte 0, byte 2) with full exact-byte verification.
+01 G-HASH-T0-RAW PIC X(256) VALUE
+    X"0000000000000000000000000000000000000000000000000000000000000000" &
+    X"0000000000000000000000000000000000000000000000000000000000000000" &
+    X"0010002000000000300000400000500060007080000090A00000000000000000" &
+    X"0000000000000000000000000000000000000000000000000000000000000000" &
+    X"0000000000000000000000000000000000000000000000000000000000000000" &
+    X"0000000000000000000000000000000000000000000000000000000000000000" &
+    X"0000000000000000000000000000000000000000000000000000000000000000" &
+    X"0000000000000000000000000000000000000000000000000000000000000000".
+01 G-HASH-T0-TBL REDEFINES G-HASH-T0-RAW.
+   05 G-HASH-T0        USAGE BINARY-CHAR UNSIGNED OCCURS 256 TIMES.
+01 G-HASH-T2-RAW PIC X(256) VALUE
+    X"0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B" &
+    X"0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B" &
+    X"0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B" &
+    X"0B0B0B0B0B010B0B02030B0B040506070B0B08090B0A0B0B0B0B0B0B0B0B0B0B" &
+    X"0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B" &
+    X"0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B" &
+    X"0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B" &
+    X"0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B".
+01 G-HASH-T2-TBL REDEFINES G-HASH-T2-RAW.
+   05 G-HASH-T2        USAGE BINARY-CHAR UNSIGNED OCCURS 256 TIMES.
+01 G-HASH-ID-RAW PIC X(176) VALUE
+    X"000000000000000000000000000000000000000008000000000E000000000000" &
+    X"0100000000000A00000000000000000000000002000000000000000000000000" &
+    X"000D000000000000000000000000000000000000000600000000000000000000" &
+    X"00000000000000040000000000000000000000000C0000000900000000000000" &
+    X"0000050000000000000000000000000000000000000700000000000000000000" &
+    X"00000B00000003000000000000000000".
+01 G-HASH-ID-TBL REDEFINES G-HASH-ID-RAW.
+   05 G-HASH-ID        USAGE BINARY-CHAR UNSIGNED OCCURS 176 TIMES.
+01 G-MLEN-INIT.
+   05 FILLER           BINARY-LONG VALUE 5.
+   05 FILLER           BINARY-LONG VALUE 13.
+   05 FILLER           BINARY-LONG VALUE 10.
+   05 FILLER           BINARY-LONG VALUE 9.
+   05 FILLER           BINARY-LONG VALUE 4.
+   05 FILLER           BINARY-LONG VALUE 9.
+   05 FILLER           BINARY-LONG VALUE 7.
+   05 FILLER           BINARY-LONG VALUE 6.
+   05 FILLER           BINARY-LONG VALUE 9.
+   05 FILLER           BINARY-LONG VALUE 9.
+   05 FILLER           BINARY-LONG VALUE 6.
+   05 FILLER           BINARY-LONG VALUE 3.
+   05 FILLER           BINARY-LONG VALUE 6.
+   05 FILLER           BINARY-LONG VALUE 7.
+01 G-MLEN-TBL REDEFINES G-MLEN-INIT.
+   05 G-MLEN           BINARY-LONG OCCURS 14 TIMES.
+01 G-MH4-RAW PIC X(56) VALUE
+    X"4372656148616C6657686F6C50617274536B696D4E6F6E2D56616E69416C6D6F" &
+    X"5261737043686F635768697352756D204B61686C41717561".
+01 G-MH4-TBL REDEFINES G-MH4-RAW.
+   05 G-MH4            PIC X(4) OCCURS 14 TIMES.
+01 G-MT4-RAW PIC X(56) VALUE
+    X"7265616D68616C666D696C6B536B696D536B696D61697279696C6C616D6F6E64" &
+    X"657272796C61746569736B7952756D20686C756161766974".
+01 G-MT4-TBL REDEFINES G-MT4-RAW.
+   05 G-MT4            PIC X(4) OCCURS 14 TIMES.
+01 G-MH8-RAW PIC X(112) VALUE
+    X"437265616D20202048616C662D616E6457686F6C652D6D69506172742D536B69" &
+    X"536B696D202020204E6F6E2D4461697256616E696C6C6120416C6D6F6E642020" &
+    X"526173706265727243686F636F6C6174576869736B79202052756D2020202020" &
+    X"4B61686C756120204171756176697420".
+01 G-MH8-TBL REDEFINES G-MH8-RAW.
+   05 G-MH8            PIC X(8) OCCURS 14 TIMES.
+01 G-MT8-RAW PIC X(112) VALUE
+    X"437265616D202020616E642D68616C666F6C652D6D696C6B6172742D536B696D" &
+    X"536B696D202020206F6E2D446169727956616E696C6C6120416C6D6F6E642020" &
+    X"6173706265727279686F636F6C617465576869736B79202052756D2020202020" &
+    X"4B61686C756120204171756176697420".
+01 G-MT8-TBL REDEFINES G-MT8-RAW.
+   05 G-MT8            PIC X(8) OCCURS 14 TIMES.
+01 G-MPAD-RAW PIC X(224) VALUE
+    X"437265616D202020202020202020202048616C662D616E642D68616C66202020" &
+    X"57686F6C652D6D696C6B202020202020506172742D536B696D20202020202020" &
+    X"536B696D2020202020202020202020204E6F6E2D446169727920202020202020" &
+    X"56616E696C6C61202020202020202020416C6D6F6E6420202020202020202020" &
+    X"5261737062657272792020202020202043686F636F6C61746520202020202020" &
+    X"576869736B792020202020202020202052756D20202020202020202020202020" &
+    X"4B61686C75612020202020202020202041717561766974202020202020202020".
+01 G-MPAD-TBL REDEFINES G-MPAD-RAW.
+   05 G-MPAD           PIC X(16) OCCURS 14 TIMES.
+
+*> Weight decimal tables in millionths (matching RFC 2324 / muro/htcpcp.muro).
+01 G-TENTHS-INIT.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 0.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 100000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 200000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 300000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 400000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 500000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 600000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 700000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 800000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 900000.
+01 G-TENTHS-TBL REDEFINES G-TENTHS-INIT.
+   05 G-TENTHS         USAGE BINARY-LONG UNSIGNED OCCURS 10 TIMES.
+01 G-POW10-INIT.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 100000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 10000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 1000.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 100.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 10.
+   05 FILLER           USAGE BINARY-LONG UNSIGNED VALUE 1.
+01 G-POW10-TBL REDEFINES G-POW10-INIT.
+   05 G-POW10          USAGE BINARY-LONG UNSIGNED OCCURS 6 TIMES.
+
+*> Per-request HTCPCP cup and runtime builder state.
+01 G-CUP-ID-TBL.
+   05 G-CUP-ID         USAGE BINARY-CHAR UNSIGNED OCCURS 16 TIMES.
+01 G-CUP-Q-TBL.
+   05 G-CUP-Q          USAGE BINARY-LONG UNSIGNED OCCURS 16 TIMES.
+01 G-CUR               BINARY-LONG.
+01 G-END               BINARY-LONG.
+01 G-REM               BINARY-LONG.
+01 G-S                 BINARY-LONG.
+01 G-NLEN              BINARY-LONG.
+01 G-WPOS              BINARY-LONG.
+01 G-PLEN              BINARY-LONG.
+01 G-N                 BINARY-LONG.
+01 G-D1000             BINARY-LONG.
+01 G-D100              BINARY-LONG.
+01 G-D10               BINARY-LONG.
+01 G-PSTART            BINARY-LONG.
+01 G-PEND              BINARY-LONG.
+01 G-PKLEN             BINARY-LONG.
+01 G-INTV              USAGE BINARY-LONG UNSIGNED.
+01 G-INT-TMP           USAGE BINARY-LONG UNSIGNED.
+01 G-FRAC              USAGE BINARY-LONG UNSIGNED.
+01 G-ND                BINARY-LONG.
+01 G-DIG-I             BINARY-LONG.
+01 G-SORT-I            BINARY-LONG.
+01 G-SORT-J            BINARY-LONG.
+01 G-MENU-I            BINARY-LONG.
+01 G-C0-BOX.
+   05 G-C0-N           USAGE BINARY-CHAR UNSIGNED.
+   05 G-C0-X REDEFINES G-C0-N PIC X.
+01 G-C2-BOX.
+   05 G-C2-N           USAGE BINARY-CHAR UNSIGNED.
+   05 G-C2-X REDEFINES G-C2-N PIC X.
+01 G-DG-BOX.
+   05 G-DG-N           USAGE BINARY-CHAR UNSIGNED.
+   05 G-DG-X REDEFINES G-DG-N PIC X.
+01 G-H                 USAGE BINARY-CHAR UNSIGNED.
+01 G-ID                USAGE BINARY-CHAR UNSIGNED.
+01 G-TI                USAGE BINARY-CHAR UNSIGNED.
+01 G-KEY-ID            USAGE BINARY-CHAR UNSIGNED.
+01 G-Q                 USAGE BINARY-LONG UNSIGNED.
+01 G-TQ                USAGE BINARY-LONG UNSIGNED.
+01 G-KEY-Q             USAGE BINARY-LONG UNSIGNED.
+01 G-CNT               BINARY-LONG.
+01 G-ALC               BINARY-LONG.
+01 G-BAD               BINARY-LONG.
+01 G-BODY-BUF          PIC X(256).
 
 LINKAGE SECTION.
 01 SYS-ERRNO           BINARY-LONG BASED.
@@ -329,6 +496,12 @@ PROCEDURE DIVISION.
 MAIN.
     CALL "signal" USING BY VALUE SIGPIPE BY VALUE SIG-IGN
         RETURNING CALL-RESULT
+>>IF LINUX DEFINED
+    MOVE "N" TO STOP-FLAG
+    SET TERM-HANDLER TO ENTRY "muro_on_term"
+    CALL "signal" USING BY VALUE SIGTERM BY VALUE TERM-HANDLER
+        RETURNING CALL-RESULT
+>>END-IF
     PERFORM CHOOSE-WORKERS
     DISPLAY "muro-http-cobol listening on 0.0.0.0:8080 workers " WORKERS
     PERFORM SPAWN-WORKERS
@@ -403,10 +576,17 @@ CHOOSE-WORKERS.
     .
 
 SPAWN-WORKERS.
+>>IF LINUX DEFINED
+    PERFORM LOAD-CPU-LIST
+    MOVE ZERO TO WORKER-IDX
+>>END-IF
     MOVE C-ONE TO FORK-I
     PERFORM UNTIL FORK-I >= WORKERS
         CALL "fork" RETURNING FORK-PID
         IF FORK-PID = 0
+>>IF LINUX DEFINED
+            MOVE FORK-I TO WORKER-IDX
+>>END-IF
             EXIT PERFORM
         END-IF
         IF FORK-PID < 0
@@ -414,7 +594,50 @@ SPAWN-WORKERS.
             STOP RUN RETURNING 1
         END-IF
         ADD 1 TO FORK-I
+    END-PERFORM
+>>IF LINUX DEFINED
+    PERFORM PIN-WORKER
+>>END-IF
+    .
+
+>>IF LINUX DEFINED
+LOAD-CPU-LIST.
+    MOVE ZERO TO ALLOWED-CPUS
+    MOVE LOW-VALUES TO CPU-MASK
+    CALL "sched_getaffinity" USING BY VALUE 0 BY VALUE 128 BY REFERENCE CPU-MASK
+        RETURNING CALL-RESULT
+    IF CALL-INT < 0
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING MASK-I FROM 1 BY 1 UNTIL MASK-I > 128
+        MOVE CPU-MASK(MASK-I:1) TO CH-X
+        MOVE ZERO TO MASK-BYTE
+        ADD CH-N TO MASK-BYTE
+        MOVE C-ONE TO PIN-BIT-VAL
+        PERFORM VARYING PIN-BIT-I FROM 0 BY 1 UNTIL PIN-BIT-I >= 8 OR MASK-BYTE = 0
+            DIVIDE MASK-BYTE BY 2 GIVING MASK-BYTE REMAINDER MASK-BIT
+            IF MASK-BIT = 1 AND ALLOWED-CPUS < 1024
+                ADD 1 TO ALLOWED-CPUS
+                MOVE MASK-I TO CPU-BYTE-IDX(ALLOWED-CPUS)
+                MOVE PIN-BIT-VAL TO CPU-BIT-VAL(ALLOWED-CPUS)
+            END-IF
+            ADD PIN-BIT-VAL TO PIN-BIT-VAL
+        END-PERFORM
     END-PERFORM.
+
+PIN-WORKER.
+    IF ALLOWED-CPUS <= 0
+        EXIT PARAGRAPH
+    END-IF
+    DIVIDE WORKER-IDX BY ALLOWED-CPUS GIVING PIN-QUOT REMAINDER PIN-SLOT
+    ADD 1 TO PIN-SLOT
+    MOVE LOW-VALUES TO PIN-MASK
+    MOVE CPU-BYTE-IDX(PIN-SLOT) TO MASK-I
+    MOVE CPU-BIT-VAL(PIN-SLOT) TO PIN-BYTE-N
+    MOVE PIN-BYTE-X TO PIN-MASK(MASK-I:1)
+    CALL "sched_setaffinity" USING BY VALUE 0 BY VALUE 128 BY REFERENCE PIN-MASK
+        RETURNING CALL-RESULT.
+>>END-IF
 
 OPEN-LISTENER.
 >>IF LINUX DEFINED
@@ -442,6 +665,11 @@ OPEN-LISTENER.
     CALL "setsockopt" USING BY VALUE LFD BY VALUE IPPROTO-TCP
         BY VALUE TCP-NODELAY BY REFERENCE OPT-ONE BY VALUE 4
         RETURNING CALL-RESULT
+>>IF LINUX DEFINED
+    CALL "setsockopt" USING BY VALUE LFD BY VALUE IPPROTO-TCP
+        BY VALUE TCP-DEFER-ACCEPT BY REFERENCE OPT-ONE BY VALUE 4
+        RETURNING CALL-RESULT
+>>END-IF
     CALL "bind" USING BY VALUE LFD BY REFERENCE LISTEN-ADDR BY VALUE 16
         RETURNING CALL-RESULT
     IF CALL-INT < 0
@@ -479,17 +707,20 @@ OPEN-EPOLL.
     END-IF.
 
 EPOLL-LOOP.
-    PERFORM FOREVER
+    PERFORM UNTIL STOP-FLAG = "Y"
 >>IF ARM64 DEFINED
         CALL "syscall" USING BY VALUE SYS-EPOLL-PWAIT BY VALUE EP-FD
-            BY REFERENCE EV-LIST BY VALUE MAX-EVENTS BY VALUE -1
+            BY REFERENCE EV-LIST BY VALUE MAX-EVENTS BY VALUE C-NEG-ONE
             BY VALUE 0 BY VALUE 0 RETURNING CALL-RESULT
 >>ELSE
         CALL "syscall" USING BY VALUE SYS-EPOLL-WAIT BY VALUE EP-FD
-            BY REFERENCE EV-LIST BY VALUE MAX-EVENTS BY VALUE -1
+            BY REFERENCE EV-LIST BY VALUE MAX-EVENTS BY VALUE C-NEG-ONE
             RETURNING CALL-RESULT
 >>END-IF
         MOVE CALL-INT TO NEV
+        IF NEV < 0
+            EXIT PERFORM CYCLE
+        END-IF
         PERFORM VARYING EV-I FROM C-ONE BY 1 UNTIL EV-I > NEV
             MOVE EV-FD(EV-I) TO SOCK
             IF SOCK = LFD
@@ -507,7 +738,9 @@ EPOLL-LOOP.
     END-PERFORM.
 
 ACCEPT-ONE.
-    *> Accept one waiting connection per level-triggered event.
+    *> Accept one waiting connection and read the first request immediately
+    *> (TCP_DEFER_ACCEPT delivers data with the accepted socket) before adding
+    *> to epoll.
     CALL "syscall" USING BY VALUE SYS-ACCEPT4 BY VALUE LFD
         BY VALUE 0 BY VALUE 0 BY VALUE SOCK-NONBLOCK RETURNING CALL-RESULT
     MOVE CALL-INT TO NFD
@@ -515,14 +748,22 @@ ACCEPT-ONE.
         EXIT PARAGRAPH
     END-IF
     IF NFD >= MAX-FDS
-        CALL "close" USING BY VALUE NFD RETURNING CALL-RESULT
+        CALL "syscall" USING BY VALUE SYS-CLOSE BY VALUE NFD RETURNING CALL-RESULT
         EXIT PARAGRAPH
     END-IF
-    MOVE NFD TO IN-EVENT-FD
-    CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-ADD
-        BY VALUE NFD BY REFERENCE IN-EVENT RETURNING CALL-RESULT
-    IF CALL-INT < 0
-        CALL "close" USING BY VALUE NFD RETURNING CALL-RESULT
+    MOVE NFD TO SOCK
+    MOVE SOCK TO CX
+    ADD 1 TO CX
+    MOVE "N" TO SOCK-IN-EP
+    PERFORM READ-REQUESTS
+    IF SOCK-IN-EP = "N"
+        MOVE SOCK TO IN-EVENT-FD
+        CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-ADD
+            BY VALUE SOCK BY REFERENCE IN-EVENT RETURNING CALL-RESULT
+        IF CALL-INT < 0
+            PERFORM CLOSE-CONNECTION
+        END-IF
+        MOVE "Y" TO SOCK-IN-EP
     END-IF.
 
 WATCH-IN.
@@ -532,8 +773,17 @@ WATCH-IN.
 
 WATCH-OUT.
     MOVE SOCK TO OUT-EVENT-FD
-    CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-MOD
-        BY VALUE SOCK BY REFERENCE OUT-EVENT RETURNING CALL-RESULT.
+    IF SOCK-IN-EP = "N"
+        CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-ADD
+            BY VALUE SOCK BY REFERENCE OUT-EVENT RETURNING CALL-RESULT
+        MOVE "Y" TO SOCK-IN-EP
+        IF CALL-INT < 0
+            MOVE "Y" TO DEAD
+        END-IF
+    ELSE
+        CALL "epoll_ctl" USING BY VALUE EP-FD BY VALUE EPOLL-CTL-MOD
+            BY VALUE SOCK BY REFERENCE OUT-EVENT RETURNING CALL-RESULT
+    END-IF.
 >>ELSE
 INIT-POLL.
     MOVE LFD TO SV-FD
@@ -661,7 +911,9 @@ READ-REQUESTS.
     MOVE RLEN TO RLEN-END
     ADD 1 TO RLEN-END
     MOVE LF-CHAR TO RBUF(RLEN-END:1)
-    MOVE ZERO TO C-IN-LEN(CX)
+    IF C-IN-LEN(CX) NOT = 0
+        MOVE ZERO TO C-IN-LEN(CX)
+    END-IF
     MOVE C-ONE TO RPOS
     PERFORM PROCESS-REQUESTS.
 
@@ -675,31 +927,28 @@ PROCESS-REQUESTS.
                 EXIT PERFORM
             END-IF
         END-IF
-        PERFORM TRY-FAST-FRAME
-        IF F-FAST NOT = "Y"
-            PERFORM FRAME-REQUEST
-        END-IF
+        PERFORM PARSE-REQUEST
         IF F-STATE = "I"
             EXIT PERFORM
         END-IF
         IF F-STATE = "B"
-            MOVE BAD-RESP TO WBUF(WLEN + 1:85)
-            ADD 85 TO WLEN
+            PERFORM BUILD-400
+            MOVE RSP-B(1:RSP-L-S) TO WBUF(WLEN + 1:RSP-L-S)
+            ADD RSP-L-S TO WLEN
             MOVE "Y" TO CLOSE-AFTER
             EXIT PERFORM
         END-IF
-        IF F-CANON = "Y"
-            PERFORM CALL-REPLY-AT
-        END-IF
-        IF F-CANON NOT = "Y" OR RSP-L-S = 0
+        IF F-FALLBACK-REPLY = "Y"
             PERFORM CALL-REPLY-FULL
+        ELSE
+            PERFORM HANDLE-HTCPCP
         END-IF
         ADD F-NEED TO RPOS
         IF F-CLOSE = "Y"
             MOVE "Y" TO CLOSE-AFTER
         END-IF
         IF WLEN = 0 AND (RPOS > RLEN OR CLOSE-AFTER = "Y")
-            *> Fast path: single response sent straight from RSP-B with zero copies.
+            *> Single response sent directly from RSP-B with zero copies.
             IF RSP-L-S > 0
 >>IF LINUX DEFINED
                 CALL "syscall" USING BY VALUE SYS-SENDTO BY VALUE SOCK
@@ -709,9 +958,14 @@ PROCESS-REQUESTS.
                 CALL "send" USING BY VALUE SOCK BY REFERENCE RSP-B
                     BY VALUE RSP-L-S BY VALUE 0 RETURNING CALL-RESULT
 >>END-IF
-                IF CALL-INT NOT = RSP-L-S
-                    PERFORM FINISH-SEND-RSP
+                IF CALL-INT = RSP-L-S
+                    IF CLOSE-AFTER = "N"
+                        EXIT PARAGRAPH
+                    END-IF
+                    PERFORM CLOSE-CONNECTION
+                    EXIT PARAGRAPH
                 END-IF
+                PERFORM FINISH-SEND-RSP
             END-IF
             IF CLOSE-AFTER = "Y"
                 EXIT PERFORM
@@ -751,8 +1005,9 @@ PROCESS-REQUESTS.
     END-EVALUATE.
 
 REJECT-IMMEDIATE.
-    MOVE BAD-RESP TO WBUF(1:85)
-    MOVE C-BAD-LEN TO WLEN
+    PERFORM BUILD-400
+    MOVE RSP-B(1:RSP-L-S) TO WBUF(1:RSP-L-S)
+    MOVE RSP-L-S TO WLEN
     MOVE "N" TO BLOCKED DEAD
     PERFORM SEND-WBUF
     IF BLOCKED = "Y" AND DEAD = "N"
@@ -903,14 +1158,20 @@ ENSURE-HOLD.
     SET ADDRESS OF HOLD-AREA TO C-HOLD(CX).
 
 CLOSE-CONNECTION.
+>>IF LINUX DEFINED
+    CALL "syscall" USING BY VALUE SYS-CLOSE BY VALUE SOCK RETURNING CALL-RESULT
+>>ELSE
     CALL "close" USING BY VALUE SOCK RETURNING CALL-RESULT
+>>END-IF
     IF C-HOLD(CX) NOT = NULL
         FREE C-HOLD(CX)
         SET C-HOLD(CX) TO NULL
     END-IF
     MOVE ZERO TO C-IN-LEN(CX) C-OUT-LEN(CX) C-OUT-OFF(CX)
     MOVE "N" TO C-CLOSING(CX)
->>IF LINUX NOT DEFINED
+>>IF LINUX DEFINED
+    MOVE "Y" TO SOCK-IN-EP
+>>ELSE
     MOVE C-PNUM(CX) TO PNUM
     IF PNUM > 1 AND PNUM <= ACT-COUNT
         IF PNUM < ACT-COUNT
@@ -927,314 +1188,108 @@ CLOSE-CONNECTION.
 >>END-IF
     .
 
-*> Benchmark shape only. Anything else leaves F-FAST as N and FRAME-REQUEST
-*> runs. On a hit every field FRAME-REQUEST would set is filled in here:
-*> method, target, the two coffee Content-Type values, optional
-*> Accept-Additions, and Content-Length 4 or 5 with the body present.
-TRY-FAST-FRAME.
-    MOVE "N" TO F-FAST
-    IF RPOS > RLEN
-        EXIT PARAGRAPH
-    END-IF
-    MOVE RPOS TO P
-    MOVE P TO S
-    ADD C-FOUR TO S
-    IF S > RLEN
-        EXIT PARAGRAPH
-    END-IF
-    IF RBUF(P:5) NOT = "BREW " AND RBUF(P:5) NOT = "POST "
-        EXIT PARAGRAPH
-    END-IF
-    MOVE P TO M-POS
-    MOVE C-FOUR TO M-LEN
-    ADD C-FIVE TO P
-    MOVE P TO T-POS
-    MOVE "N" TO F-GOT
-    MOVE P TO S
-    ADD 6 TO S
-    IF S <= RLEN
-        IF RBUF(P:5) = "/pot-"
-           AND RBUF(P + 5:1) >= "0"
-           AND RBUF(P + 5:1) <= "9"
-           AND RBUF(P + 6:1) = " "
-            MOVE S TO Q
-            MOVE Q TO T-LEN
-            SUBTRACT T-POS FROM T-LEN
-            MOVE "Y" TO F-GOT
-        END-IF
-    END-IF
-    IF F-GOT NOT = "Y"
-        PERFORM FAST-FIND-TARGET
-        IF F-GOT NOT = "Y"
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE Q TO S
-    ADD 32 TO S
-    IF S > RLEN
-        EXIT PARAGRAPH
-    END-IF
-    IF RBUF(Q:33) NOT = " HTTP/1.1" & X"0D0A" & "Host: localhost:8080" & X"0D0A"
-        EXIT PARAGRAPH
-    END-IF
-    ADD 33 TO Q
-    MOVE Q TO S
-    ADD 32 TO S
-    IF S <= RLEN
-       AND RBUF(Q:33) = "Content-Type: message/coffeepot" & X"0D0A"
-        MOVE Q TO C-POS
-        ADD C-THIRTEEN TO C-POS
-        MOVE C-NINETEEN TO C-LEN
-        ADD 33 TO Q
-    ELSE
-        MOVE Q TO S
-        ADD 45 TO S
-        IF S <= RLEN
-           AND RBUF(Q:46) = "Content-Type: application/coffee-pot-command" & X"0D0A"
-            MOVE Q TO C-POS
-            ADD C-THIRTEEN TO C-POS
-            MOVE C-THIRTYTWO TO C-LEN
-            ADD 46 TO Q
-        ELSE
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE "N" TO F-SAW-AA
-    MOVE ZERO TO A-LEN
-    MOVE Q TO S
-    ADD 16 TO S
-    IF S <= RLEN AND RBUF(Q:17) = "Accept-Additions:"
-        PERFORM FAST-TAKE-AA
-        IF F-GOT NOT = "Y"
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE Q TO S
-    ADD 20 TO S
-    IF S > RLEN
-        EXIT PARAGRAPH
-    END-IF
-    IF RBUF(Q:21) = "Content-Length: 5" & X"0D0A0D0A"
-        MOVE C-FIVE TO F-CLEN
-        MOVE C-FIVE TO B-LEN
-    ELSE
-        IF RBUF(Q:21) = "Content-Length: 4" & X"0D0A0D0A"
-            MOVE C-FOUR TO F-CLEN
-            MOVE C-FOUR TO B-LEN
-        ELSE
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    ADD 21 TO Q
-    MOVE Q TO B-POS
-    MOVE B-POS TO S
-    ADD B-LEN TO S
-    SUBTRACT C-ONE FROM S
-    IF S > RLEN
-        EXIT PARAGRAPH
-    END-IF
-    MOVE B-POS TO F-NEED
-    SUBTRACT RPOS FROM F-NEED
-    ADD B-LEN TO F-NEED
-    IF F-NEED > SLICE-CAP OR F-NEED < 1
-        EXIT PARAGRAPH
-    END-IF
-    MOVE "N" TO F-CLOSE F-KEEP F-HTTP10 F-BAD-CL
-    MOVE "Y" TO F-CANON F-SAW-CT
-    MOVE "C" TO F-STATE
-    MOVE "Y" TO F-FAST.
-
-*> Request-target lengths the benchmark sends, shortest first.
-*> The space at one of these offsets ends the target. The HTTP/1.1
-*> check after this paragraph rejects a space that is not that end.
-*> Binary constants, not numeric literals: a literal MOVE into BINARY-LONG
-*> is cob_move, and one of those costs more than the memchr this replaced.
-FAST-FIND-TARGET.
-    MOVE P TO S
-    ADD C-27 TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-27 TO T-LEN
-            MOVE "Y" TO F-GOT
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE P TO S
-    ADD C-28 TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-28 TO T-LEN
-            MOVE "Y" TO F-GOT
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE P TO S
-    ADD C-29 TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-29 TO T-LEN
-            MOVE "Y" TO F-GOT
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE P TO S
-    ADD C-31 TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-31 TO T-LEN
-            MOVE "Y" TO F-GOT
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE P TO S
-    ADD C-THIRTYTWO TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-THIRTYTWO TO T-LEN
-            MOVE "Y" TO F-GOT
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE P TO S
-    ADD C-38 TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-38 TO T-LEN
-            MOVE "Y" TO F-GOT
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE P TO S
-    ADD C-41 TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-41 TO T-LEN
-            MOVE "Y" TO F-GOT
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE P TO S
-    ADD C-47 TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-47 TO T-LEN
-            MOVE "Y" TO F-GOT
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE P TO S
-    ADD C-59 TO S
-    IF S <= RLEN
-        IF RBUF(S:1) = " "
-            MOVE S TO Q
-            MOVE C-59 TO T-LEN
-            MOVE "Y" TO F-GOT
-        END-IF
-    END-IF.
-
-*> Accept-Additions value. Length includes the CR and excludes the LF,
-*> then one leading space and one trailing CR are dropped, matching
-*> FRAME-A-HEADER. The LF is found with the same 8-byte sentinel scan
-*> as FRAME-REQUEST. A memchr of this short line cost a libc call on
-*> every request that carries the header.
-FAST-TAKE-AA.
-    MOVE "N" TO F-GOT
-    MOVE Q TO A-POS
-    ADD C-SEVENTEEN TO A-POS
-    MOVE Q TO P
-    PERFORM UNTIL RBUF(P:1) = X"0A" OR RBUF(P + 1:1) = X"0A"
-                  OR RBUF(P + 2:1) = X"0A" OR RBUF(P + 3:1) = X"0A"
-                  OR RBUF(P + 4:1) = X"0A" OR RBUF(P + 5:1) = X"0A"
-                  OR RBUF(P + 6:1) = X"0A" OR RBUF(P + 7:1) = X"0A"
-        ADD 8 TO P
-    END-PERFORM
-    PERFORM UNTIL RBUF(P:1) = X"0A"
-        ADD 1 TO P
-    END-PERFORM
-    IF P > RLEN
-        EXIT PARAGRAPH
-    END-IF
-    MOVE P TO A-LEN
-    SUBTRACT A-POS FROM A-LEN
-    IF A-LEN > 0
-        IF RBUF(A-POS:1) = " "
-            ADD C-ONE TO A-POS
-            SUBTRACT C-ONE FROM A-LEN
-        END-IF
-    END-IF
-    IF A-LEN > 0
-        MOVE A-POS TO S
-        ADD A-LEN TO S
-        SUBTRACT C-ONE FROM S
-        IF RBUF(S:1) = X"0D"
-            SUBTRACT C-ONE FROM A-LEN
-        END-IF
-    END-IF
-    IF A-LEN < 0 OR A-LEN > C-AA-CAP
-        EXIT PARAGRAPH
-    END-IF
-    MOVE P TO Q
-    ADD C-ONE TO Q
-    MOVE "Y" TO F-SAW-AA
-    MOVE "Y" TO F-GOT.
-
-*> -- Single-pass HTTP/1.1 framing ------------------------------------------
-*> Finds the end of headers (CRLF CRLF or LF LF), Content-Length, HTTP/1.0,
-*> and Connection: close/keep-alive in one left-to-right scan stopped by the
-*> sentinel LF at RBUF(RLEN + 1:1).
-FRAME-REQUEST.
+*> -- Unified single-pass HTTP/1.1 parser ----------------------------------
+*> Parses method, request target, HTTP version, all headers in any order and
+*> with any Host value or extra headers, Content-Length, Connection, and body
+*> framing in one left-to-right scan bounded by the sentinel LF at RLEN + 1.
+PARSE-REQUEST.
     MOVE "I" TO F-STATE
-    MOVE "N" TO F-CLOSE F-KEEP F-HTTP10 F-BAD-CL
-    MOVE "Y" TO F-CANON
-    MOVE "N" TO F-SAW-CT F-SAW-AA
-    MOVE ZERO TO M-LEN T-LEN C-LEN A-LEN B-LEN
+    MOVE "N" TO F-CLOSE F-KEEP F-HTTP10 F-BAD-CL F-BREW F-CT-OK F-FALLBACK-REPLY
+    MOVE ZERO TO F-AA-COUNT T-LEN B-LEN
     MOVE C-NEG-ONE TO F-CLEN
     MOVE RPOS TO P
-    *> Request line: scan 8 bytes at a time to LF.
-    PERFORM UNTIL RBUF(P:1) = X"0A" OR RBUF(P + 1:1) = X"0A"
-                  OR RBUF(P + 2:1) = X"0A" OR RBUF(P + 3:1) = X"0A"
-                  OR RBUF(P + 4:1) = X"0A" OR RBUF(P + 5:1) = X"0A"
-                  OR RBUF(P + 6:1) = X"0A" OR RBUF(P + 7:1) = X"0A"
-        ADD 8 TO P
-    END-PERFORM
-    PERFORM UNTIL RBUF(P:1) = X"0A"
+    *> Method: BREW or POST fast check, otherwise scan to SP or LF.
+    IF RBUF(P:5) = "BREW " OR RBUF(P:5) = "POST "
+        MOVE "Y" TO F-BREW
+        ADD 5 TO P
+    ELSE
+        PERFORM UNTIL RBUF(P:1) = " " OR RBUF(P:1) = X"0A"
+            ADD 1 TO P
+        END-PERFORM
+        IF P > RLEN
+            PERFORM CHECK-HEAD-LIMIT
+            EXIT PARAGRAPH
+        END-IF
+        IF RBUF(P:1) = X"0A"
+            MOVE "N" TO F-POT-KIND
+            ADD 1 TO P
+            PERFORM PARSE-HEADERS
+            EXIT PARAGRAPH
+        END-IF
         ADD 1 TO P
-    END-PERFORM
+    END-IF
+    *> Target: recognize /pot-<digits> of any digit count inline; any other
+    *> target (including coffee URIs of any authority/length) scans to SP.
+    MOVE P TO T-POS
+    MOVE "U" TO F-POT-KIND
+    IF RBUF(P:4) = "/pot" AND RBUF(P + 4:1) = "-"
+        ADD 5 TO P
+        MOVE P TO Q
+        MOVE "T" TO F-POT-KIND
+        PERFORM UNTIL RBUF(P:1) < "0" OR RBUF(P:1) > "9"
+            IF RBUF(P:1) NOT = "0"
+                MOVE "C" TO F-POT-KIND
+            END-IF
+            ADD 1 TO P
+        END-PERFORM
+        IF P = Q OR RBUF(P:1) NOT = " "
+            MOVE "U" TO F-POT-KIND
+        END-IF
+    END-IF
+    IF RBUF(P:1) NOT = " " AND RBUF(P:1) NOT = X"0A"
+        PERFORM UNTIL RBUF(P:1) = " " OR RBUF(P:1) = X"0A"
+            ADD 1 TO P
+        END-PERFORM
+    END-IF
     IF P > RLEN
         PERFORM CHECK-HEAD-LIMIT
         EXIT PARAGRAPH
     END-IF
-    *> Fast check: lines ending in "1\r\n" cannot be HTTP/1.0.
-    MOVE P TO LINE-LEN
-    SUBTRACT RPOS FROM LINE-LEN
-    IF LINE-LEN >= 8
-        IF RBUF(P - 2:2) NOT = "1" & X"0D"
-            MOVE P TO Q
-            IF RBUF(Q - 1:1) = X"0D"
-                SUBTRACT 1 FROM Q
-            END-IF
-            MOVE Q TO S
-            SUBTRACT RPOS FROM S
-            IF S >= 8
-                MOVE Q TO S
-                SUBTRACT 8 FROM S
-                IF RBUF(S:8) = "HTTP/1.0"
-                    MOVE "Y" TO F-HTTP10
+    MOVE P TO T-LEN
+    SUBTRACT T-POS FROM T-LEN
+    IF RBUF(P:1) = X"0A"
+        MOVE "N" TO F-POT-KIND
+        ADD 1 TO P
+    ELSE
+        ADD 1 TO P
+        IF RBUF(P:8) = "HTTP/1.1" AND RBUF(P + 8:2) = X"0D0A"
+            ADD 10 TO P
+        ELSE
+            IF RBUF(P:8) = "HTTP/1.0" AND RBUF(P + 8:2) = X"0D0A"
+                MOVE "Y" TO F-HTTP10
+                ADD 10 TO P
+            ELSE
+                PERFORM UNTIL RBUF(P:1) = X"0A"
+                    ADD 1 TO P
+                END-PERFORM
+                IF P > RLEN
+                    PERFORM CHECK-HEAD-LIMIT
+                    EXIT PARAGRAPH
                 END-IF
+                MOVE P TO Q
+                IF Q > RPOS AND RBUF(Q - 1:1) = X"0D"
+                    SUBTRACT 1 FROM Q
+                END-IF
+                MOVE Q TO S
+                SUBTRACT RPOS FROM S
+                IF S >= 8
+                    SUBTRACT 8 FROM Q
+                    IF RBUF(Q:8) = "HTTP/1.0"
+                        MOVE "Y" TO F-HTTP10
+                    END-IF
+                END-IF
+                ADD 1 TO P
             END-IF
         END-IF
     END-IF
-    PERFORM PARSE-CANON-REQ
-    ADD 1 TO P
-    *> Header lines until blank line.
+    IF P > RLEN-END
+        PERFORM CHECK-HEAD-LIMIT
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM PARSE-HEADERS.
+
+PARSE-HEADERS.
+    *> Header lines in any order until blank line (CRLF or LF).
     PERFORM FOREVER
         IF P > RLEN
             PERFORM CHECK-HEAD-LIMIT
@@ -1242,7 +1297,7 @@ FRAME-REQUEST.
         END-IF
         EVALUATE RBUF(P:1)
             WHEN X"0D"
-                IF P = RLEN
+                IF P >= RLEN
                     PERFORM CHECK-HEAD-LIMIT
                     EXIT PARAGRAPH
                 END-IF
@@ -1250,106 +1305,25 @@ FRAME-REQUEST.
                     ADD 2 TO P
                     EXIT PERFORM
                 END-IF
-                PERFORM UNTIL RBUF(P:1) = X"0A"
-                    ADD 1 TO P
-                END-PERFORM
-                ADD 1 TO P
+                PERFORM SKIP-HEADER-LINE
             WHEN X"0A"
                 ADD 1 TO P
                 EXIT PERFORM
             WHEN "C"
-                EVALUATE RBUF(P + 8:1)
-                    WHEN "L"
-                        IF RBUF(P:16) = "Content-Length: "
-                           AND RBUF(P + 16:1) >= "0"
-                           AND RBUF(P + 16:1) <= "9"
-                           AND RBUF(P + 17:2) = X"0D0A"
-                            MOVE RBUF(P + 16:1) TO CH-X
-                            MOVE ZERO TO NUM-VAL
-                            ADD CH-N TO NUM-VAL
-                            SUBTRACT 48 FROM NUM-VAL
-                            ADD 19 TO P
-                            IF P > RLEN-END
-                                PERFORM CHECK-HEAD-LIMIT
-                                EXIT PARAGRAPH
-                            END-IF
-                            IF F-CLEN >= 0 AND F-CLEN NOT = NUM-VAL
-                                MOVE "B" TO F-STATE
-                                EXIT PARAGRAPH
-                            END-IF
-                            MOVE NUM-VAL TO F-CLEN
-                            *> Common case: blank CRLF line immediately follows Content-Length.
-                            IF P < RLEN AND RBUF(P:2) = X"0D0A"
-                                ADD 2 TO P
-                                EXIT PERFORM
-                            END-IF
-                        ELSE
-                            IF RBUF(P:15) = "Content-Length:"
-                                ADD 15 TO P
-                                PERFORM PARSE-CL-VAL
-                            ELSE
-                                PERFORM CHECK-C-HEADER-SLOW
-                            END-IF
-                        END-IF
-                    WHEN "T"
-                        IF RBUF(P:33) = "Content-Type: message/coffeepot" & X"0D0A"
-                            PERFORM NOTE-COFFEEPOT
-                            ADD 33 TO P
-                        ELSE
-                            IF RBUF(P:46) = "Content-Type: application/coffee-pot-command" & X"0D0A"
-                                PERFORM NOTE-COMMAND
-                                ADD 46 TO P
-                            ELSE
-                                IF RBUF(P:13) = "Content-Type:"
-                                    MOVE "N" TO F-CANON
-                                    ADD 13 TO P
-                                    PERFORM UNTIL RBUF(P:1) = X"0A" OR RBUF(P + 1:1) = X"0A"
-                                                  OR RBUF(P + 2:1) = X"0A" OR RBUF(P + 3:1) = X"0A"
-                                                  OR RBUF(P + 4:1) = X"0A" OR RBUF(P + 5:1) = X"0A"
-                                                  OR RBUF(P + 6:1) = X"0A" OR RBUF(P + 7:1) = X"0A"
-                                        ADD 8 TO P
-                                    END-PERFORM
-                                    PERFORM UNTIL RBUF(P:1) = X"0A"
-                                        ADD 1 TO P
-                                    END-PERFORM
-                                    ADD 1 TO P
-                                ELSE
-                                    PERFORM CHECK-C-HEADER-SLOW
-                                END-IF
-                            END-IF
-                        END-IF
-                    WHEN "o"
-                        IF RBUF(P:11) = "Connection:"
-                            ADD 11 TO P
-                            PERFORM PARSE-CONN-VAL
-                        ELSE
-                            PERFORM CHECK-C-HEADER-SLOW
-                        END-IF
-                    WHEN OTHER
-                        PERFORM CHECK-C-HEADER-SLOW
-                END-EVALUATE
-            WHEN "c"
-                PERFORM CHECK-C-HEADER-SLOW
+                PERFORM PARSE-C-HEADER
             WHEN "A"
-                PERFORM FRAME-A-HEADER
+                PERFORM PARSE-A-HEADER
+            WHEN "c"
+                PERFORM PARSE-HEADER-CI
+            WHEN "a"
+                PERFORM PARSE-HEADER-CI
             WHEN " "
-                MOVE "N" TO F-CANON
-                PERFORM SKIP-HEADER-LINE
+                PERFORM PARSE-HEADER-CI
             WHEN X"09"
-                MOVE "N" TO F-CANON
-                PERFORM SKIP-HEADER-LINE
+                PERFORM PARSE-HEADER-CI
             WHEN OTHER
-                *> Inline 8-byte unrolled scan to LF for headers that do not affect the answer.
-                PERFORM UNTIL RBUF(P:1) = X"0A" OR RBUF(P + 1:1) = X"0A"
-                              OR RBUF(P + 2:1) = X"0A" OR RBUF(P + 3:1) = X"0A"
-                              OR RBUF(P + 4:1) = X"0A" OR RBUF(P + 5:1) = X"0A"
-                              OR RBUF(P + 6:1) = X"0A" OR RBUF(P + 7:1) = X"0A"
-                    ADD 8 TO P
-                END-PERFORM
-                PERFORM UNTIL RBUF(P:1) = X"0A"
-                    ADD 1 TO P
-                END-PERFORM
-                ADD 1 TO P
+                *> Skip any other header (Host, User-Agent, X-*, etc.) uniformly.
+                PERFORM SKIP-HEADER-LINE
         END-EVALUATE
         IF F-BAD-CL = "Y"
             MOVE "B" TO F-STATE
@@ -1382,12 +1356,6 @@ FRAME-REQUEST.
     END-IF
     MOVE P TO B-POS
     MOVE F-CLEN TO B-LEN
-    IF T-LEN > C-TGT-CAP OR A-LEN > C-AA-CAP OR B-LEN > C-BDY-CAP
-        MOVE "N" TO F-CANON
-    END-IF
-    IF M-LEN NOT = C-FOUR
-        MOVE "N" TO F-CANON
-    END-IF
     MOVE "C" TO F-STATE.
 
 CHECK-HEAD-LIMIT.
@@ -1411,8 +1379,55 @@ SKIP-HEADER-LINE.
     END-PERFORM
     ADD 1 TO P.
 
-CHECK-C-HEADER-SLOW.
+PARSE-C-HEADER.
+    IF RBUF(P:8) = "Content-"
+        EVALUATE RBUF(P + 8:1)
+            WHEN "T"
+                IF RBUF(P + 8:4) = "Type" AND RBUF(P + 12:1) = ":"
+                    ADD 13 TO P
+                    PERFORM TAKE-CONTENT-TYPE
+                ELSE
+                    PERFORM PARSE-HEADER-CI
+                END-IF
+            WHEN "L"
+                IF RBUF(P + 8:4) = "Leng"
+                   AND RBUF(P + 12:2) = "th"
+                   AND RBUF(P + 14:1) = ":"
+                    ADD 15 TO P
+                    PERFORM PARSE-CL-VAL
+                ELSE
+                    PERFORM PARSE-HEADER-CI
+                END-IF
+            WHEN OTHER
+                PERFORM PARSE-HEADER-CI
+        END-EVALUATE
+    ELSE
+        IF RBUF(P:8) = "Connecti"
+           AND RBUF(P + 8:2) = "on"
+           AND RBUF(P + 10:1) = ":"
+            ADD 11 TO P
+            PERFORM PARSE-CONN-VAL
+        ELSE
+            PERFORM PARSE-HEADER-CI
+        END-IF
+    END-IF.
+
+PARSE-A-HEADER.
+    IF RBUF(P:8) = "Accept-A"
+       AND RBUF(P + 8:8) = "dditions"
+       AND RBUF(P + 16:1) = ":"
+        ADD 17 TO P
+        PERFORM TAKE-AA-HEADER
+    ELSE
+        PERFORM PARSE-HEADER-CI
+    END-IF.
+
+PARSE-HEADER-CI.
     MOVE P TO Q
+    PERFORM UNTIL RBUF(Q:1) NOT = " " AND RBUF(Q:1) NOT = X"09"
+        ADD 1 TO Q
+    END-PERFORM
+    MOVE Q TO NAME-START
     PERFORM UNTIL RBUF(Q:1) = ":" OR RBUF(Q:1) = X"0A"
         ADD 1 TO Q
     END-PERFORM
@@ -1422,47 +1437,138 @@ CHECK-C-HEADER-SLOW.
         EXIT PARAGRAPH
     END-IF
     IF RBUF(Q:1) = X"0A"
-        MOVE "N" TO F-CANON
         MOVE Q TO P
         ADD 1 TO P
         EXIT PARAGRAPH
     END-IF
-    MOVE Q TO NAME-LEN
-    SUBTRACT P FROM NAME-LEN
-    IF NAME-LEN = 14
-        MOVE RBUF(P:14) TO NAME-BUF
-        PERFORM LOWER-NAME-14
-        IF NAME-BUF = "content-length"
-            MOVE Q TO P
-            ADD 1 TO P
-            PERFORM PARSE-CL-VAL
-            EXIT PARAGRAPH
+    MOVE Q TO NAME-END
+    PERFORM UNTIL NAME-END <= NAME-START
+        IF RBUF(NAME-END - 1:1) NOT = " " AND RBUF(NAME-END - 1:1) NOT = X"09"
+            EXIT PERFORM
         END-IF
-    END-IF
-    IF NAME-LEN = 10
-        MOVE SPACES TO NAME-BUF
-        MOVE RBUF(P:10) TO NAME-BUF(1:10)
-        PERFORM LOWER-NAME-14
-        IF NAME-BUF(1:10) = "connection"
-            MOVE Q TO P
-            ADD 1 TO P
-            PERFORM PARSE-CONN-VAL
-            EXIT PARAGRAPH
-        END-IF
-    END-IF
-    MOVE "N" TO F-CANON
+        SUBTRACT 1 FROM NAME-END
+    END-PERFORM
+    MOVE NAME-END TO NAME-LEN
+    SUBTRACT NAME-START FROM NAME-LEN
     MOVE Q TO P
     ADD 1 TO P
+    IF NAME-LEN = 12 OR NAME-LEN = 14 OR NAME-LEN = 16 OR NAME-LEN = 10
+        MOVE RBUF(NAME-START:NAME-LEN) TO NAME-BUF(1:NAME-LEN)
+        PERFORM LOWER-NAME
+        EVALUATE NAME-LEN
+            WHEN 12
+                IF NAME-BUF(1:12) = "content-type"
+                    PERFORM TAKE-CONTENT-TYPE
+                    EXIT PARAGRAPH
+                END-IF
+            WHEN 14
+                IF NAME-BUF(1:14) = "content-length"
+                    PERFORM PARSE-CL-VAL
+                    EXIT PARAGRAPH
+                END-IF
+            WHEN 16
+                IF NAME-BUF(1:16) = "accept-additions"
+                    PERFORM TAKE-AA-HEADER
+                    EXIT PARAGRAPH
+                END-IF
+            WHEN 10
+                IF NAME-BUF(1:10) = "connection"
+                    PERFORM PARSE-CONN-VAL
+                    EXIT PARAGRAPH
+                END-IF
+        END-EVALUATE
+    END-IF
     PERFORM SKIP-HEADER-LINE.
 
-LOWER-NAME-14.
-    PERFORM VARYING I FROM C-ONE BY 1 UNTIL I > 14
+LOWER-NAME.
+    PERFORM VARYING I FROM C-ONE BY 1 UNTIL I > NAME-LEN
         MOVE NAME-BUF(I:1) TO CH-X
         IF CH-N >= 65 AND CH-N <= 90
             ADD 32 TO CH-N
             MOVE CH-X TO NAME-BUF(I:1)
         END-IF
     END-PERFORM.
+
+TAKE-CONTENT-TYPE.
+    PERFORM UNTIL RBUF(P:1) NOT = " "
+        ADD 1 TO P
+    END-PERFORM
+    IF RBUF(P:8) = "message/"
+       AND RBUF(P + 8:8) = "coffeepo"
+       AND RBUF(P + 11:8) = "feepot" & X"0D0A"
+        MOVE "Y" TO F-CT-OK
+        ADD 19 TO P
+        EXIT PARAGRAPH
+    END-IF
+    IF RBUF(P:8) = "applicat"
+       AND RBUF(P + 8:8) = "ion/coff"
+       AND RBUF(P + 16:8) = "ee-pot-c"
+       AND RBUF(P + 24:8) = "ommand" & X"0D0A"
+        MOVE "Y" TO F-CT-OK
+        ADD 32 TO P
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM UNTIL RBUF(P:1) NOT = " " AND RBUF(P:1) NOT = X"09"
+        ADD 1 TO P
+    END-PERFORM
+    MOVE P TO VAL-AT
+    MOVE P TO Q
+    PERFORM UNTIL RBUF(Q:1) = X"0A"
+        ADD 1 TO Q
+    END-PERFORM
+    IF Q > RLEN
+        MOVE Q TO P
+        ADD 1 TO P
+        EXIT PARAGRAPH
+    END-IF
+    MOVE Q TO VAL-END
+    MOVE Q TO P
+    ADD 1 TO P
+    PERFORM UNTIL VAL-END <= VAL-AT
+        IF RBUF(VAL-END - 1:1) NOT = " "
+           AND RBUF(VAL-END - 1:1) NOT = X"09"
+           AND RBUF(VAL-END - 1:1) NOT = X"0D"
+            EXIT PERFORM
+        END-IF
+        SUBTRACT 1 FROM VAL-END
+    END-PERFORM
+    MOVE VAL-END TO VAL-LEN
+    SUBTRACT VAL-AT FROM VAL-LEN
+    MOVE "N" TO F-CT-OK
+    IF VAL-LEN = 17
+        IF RBUF(VAL-AT:17) = "message/coffeepot"
+            MOVE "Y" TO F-CT-OK
+        END-IF
+    ELSE
+        IF VAL-LEN = 30
+            IF RBUF(VAL-AT:30) = "application/coffee-pot-command"
+                MOVE "Y" TO F-CT-OK
+            END-IF
+        END-IF
+    END-IF.
+
+TAKE-AA-HEADER.
+    MOVE P TO VAL-AT
+    PERFORM SKIP-HEADER-LINE
+    IF P > RLEN-END
+        EXIT PARAGRAPH
+    END-IF
+    MOVE P TO VAL-END
+    SUBTRACT 1 FROM VAL-END
+    IF VAL-END > VAL-AT AND RBUF(VAL-END - 1:1) = X"0D"
+        SUBTRACT 1 FROM VAL-END
+    END-IF
+    MOVE VAL-END TO LINE-LEN
+    SUBTRACT VAL-AT FROM LINE-LEN
+    IF LINE-LEN > 0
+        IF F-AA-COUNT < MAX-AA-HEADERS
+            ADD 1 TO F-AA-COUNT
+            MOVE VAL-AT TO AA-POS(F-AA-COUNT)
+            MOVE LINE-LEN TO AA-LEN(F-AA-COUNT)
+        ELSE
+            MOVE "Y" TO F-FALLBACK-REPLY
+        END-IF
+    END-IF.
 
 PARSE-CL-VAL.
     PERFORM UNTIL RBUF(P:1) NOT = " " AND RBUF(P:1) NOT = X"09"
@@ -1498,7 +1604,8 @@ PARSE-CL-VAL.
     MOVE Q TO P
     ADD 1 TO P
     PERFORM UNTIL VAL-END <= VAL-AT
-        IF RBUF(VAL-END - 1:1) NOT = " " AND RBUF(VAL-END - 1:1) NOT = X"09"
+        IF RBUF(VAL-END - 1:1) NOT = " "
+           AND RBUF(VAL-END - 1:1) NOT = X"09"
            AND RBUF(VAL-END - 1:1) NOT = X"0D"
             EXIT PERFORM
         END-IF
@@ -1554,7 +1661,8 @@ PARSE-CONN-VAL.
     MOVE Q TO P
     ADD 1 TO P
     PERFORM UNTIL VAL-END <= VAL-AT
-        IF RBUF(VAL-END - 1:1) NOT = " " AND RBUF(VAL-END - 1:1) NOT = X"09"
+        IF RBUF(VAL-END - 1:1) NOT = " "
+           AND RBUF(VAL-END - 1:1) NOT = X"09"
            AND RBUF(VAL-END - 1:1) NOT = X"0D"
             EXIT PERFORM
         END-IF
@@ -1582,179 +1690,615 @@ PARSE-CONN-VAL.
         MOVE "Y" TO F-KEEP
     END-IF.
 
-*> Request line is BREW/POST, one target token, HTTP/1.0 or HTTP/1.1.
-*> Anything else leaves F-CANON as N and the caller uses REPLY.
-PARSE-CANON-REQ.
-    IF LINE-LEN < 5
-        MOVE "N" TO F-CANON
+*> -- RFC 2324 HTCPCP request handler and runtime response builder ---------
+HANDLE-HTCPCP.
+    IF F-POT-KIND = "U"
+        PERFORM FIND-POT
+    END-IF
+    IF F-POT-KIND = "N"
+        PERFORM BUILD-400
         EXIT PARAGRAPH
     END-IF
-    IF RBUF(RPOS:5) NOT = "BREW " AND RBUF(RPOS:5) NOT = "POST "
-        MOVE "N" TO F-CANON
+    IF F-POT-KIND = "T"
+        PERFORM BUILD-418
         EXIT PARAGRAPH
     END-IF
-    MOVE RPOS TO M-POS
-    MOVE C-FOUR TO M-LEN
-    MOVE RPOS TO Q
-    ADD C-FIVE TO Q
-    MOVE Q TO T-POS
-    PERFORM UNTIL RBUF(Q:1) = " " OR RBUF(Q:1) = X"0A"
+    IF F-BREW NOT = "Y" OR F-CT-OK NOT = "Y"
+        PERFORM BUILD-400
+        EXIT PARAGRAPH
+    END-IF
+    MOVE ZERO TO G-CNT G-ALC G-BAD
+    IF F-AA-COUNT > 0
+        PERFORM PARSE-ADDITIONS
+        IF G-BAD = 1
+            PERFORM BUILD-406
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    IF B-LEN = 4 AND RBUF(B-POS:4) = "stop"
+        PERFORM BUILD-200-STOPPED
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM BUILD-200-BREW.
+
+FIND-POT.
+    *> Resolve <coffee-scheme>://<any-authority>/pot-<digits>.
+    *> Paths starting with "/" already failed /pot-<digits> in PARSE-REQUEST.
+    MOVE "N" TO F-POT-KIND
+    IF T-LEN = 0
+        EXIT PARAGRAPH
+    END-IF
+    IF RBUF(T-POS:1) = "/"
+        EXIT PARAGRAPH
+    END-IF
+    MOVE T-POS TO TGT-END
+    ADD T-LEN TO TGT-END
+    MOVE T-POS TO Q
+    PERFORM UNTIL Q >= TGT-END OR RBUF(Q:1) = ":"
         ADD 1 TO Q
     END-PERFORM
-    IF RBUF(Q:1) NOT = " "
-        MOVE "N" TO F-CANON
-        EXIT PARAGRAPH
-    END-IF
-    MOVE Q TO T-LEN
-    SUBTRACT T-POS FROM T-LEN
-    IF T-LEN = 0 OR T-LEN > C-TGT-CAP
-        MOVE "N" TO F-CANON
-        EXIT PARAGRAPH
-    END-IF
-    ADD C-ONE TO Q
     MOVE Q TO S
-    ADD C-EIGHT TO S
-    IF S > P
-        MOVE "N" TO F-CANON
+    ADD 2 TO S
+    IF S >= TGT-END
         EXIT PARAGRAPH
     END-IF
-    IF RBUF(Q:8) = "HTTP/1.1" OR RBUF(Q:8) = "HTTP/1.0"
-        IF RBUF(S:1) NOT = X"0D" AND RBUF(S:1) NOT = X"0A"
-            MOVE "N" TO F-CANON
+    IF RBUF(Q + 1:2) NOT = "//"
+        EXIT PARAGRAPH
+    END-IF
+    MOVE Q TO SCHEME-LEN
+    SUBTRACT T-POS FROM SCHEME-LEN
+    PERFORM CHECK-SCHEME
+    IF F-SCHEME-OK NOT = "Y"
+        EXIT PARAGRAPH
+    END-IF
+    *> Skip any authority bytes up to the first "/".
+    ADD 3 TO Q
+    PERFORM UNTIL Q >= TGT-END OR RBUF(Q:1) = "/"
+        ADD 1 TO Q
+    END-PERFORM
+    IF Q >= TGT-END
+        EXIT PARAGRAPH
+    END-IF
+    MOVE TGT-END TO PATH-LEN
+    SUBTRACT Q FROM PATH-LEN
+    IF PATH-LEN < 6
+        EXIT PARAGRAPH
+    END-IF
+    IF RBUF(Q:4) NOT = "/pot" OR RBUF(Q + 4:1) NOT = "-"
+        EXIT PARAGRAPH
+    END-IF
+    ADD 5 TO Q
+    MOVE "T" TO F-POT-KIND
+    PERFORM UNTIL Q >= TGT-END
+        IF RBUF(Q:1) < "0" OR RBUF(Q:1) > "9"
+            MOVE "N" TO F-POT-KIND
+            EXIT PARAGRAPH
         END-IF
-    ELSE
-        MOVE "N" TO F-CANON
-    END-IF.
+        IF RBUF(Q:1) NOT = "0"
+            MOVE "C" TO F-POT-KIND
+        END-IF
+        ADD 1 TO Q
+    END-PERFORM.
 
-NOTE-COFFEEPOT.
-    IF F-SAW-CT = "Y"
-        MOVE "N" TO F-CANON
-    ELSE
-        MOVE "Y" TO F-SAW-CT
-        MOVE P TO C-POS
-        ADD C-THIRTEEN TO C-POS
-        MOVE C-NINETEEN TO C-LEN
-    END-IF.
-
-NOTE-COMMAND.
-    IF F-SAW-CT = "Y"
-        MOVE "N" TO F-CANON
-    ELSE
-        MOVE "Y" TO F-SAW-CT
-        MOVE P TO C-POS
-        ADD C-THIRTEEN TO C-POS
-        MOVE C-THIRTYTWO TO C-LEN
-    END-IF.
-
-*> Accept-Additions field. One leading space and the trailing CR are
-*> dropped here; the core still trims any other OWS. A second A header
-*> is not the fast shape.
-FRAME-A-HEADER.
-    IF RBUF(P:17) = "Accept-Additions:" AND F-SAW-AA = "N"
-        MOVE "Y" TO F-SAW-AA
-        MOVE P TO A-POS
-        ADD C-SEVENTEEN TO A-POS
-        PERFORM SKIP-HEADER-LINE
-        MOVE P TO A-LEN
-        SUBTRACT C-ONE FROM A-LEN
-        SUBTRACT A-POS FROM A-LEN
-        IF A-LEN > 0
-            IF RBUF(A-POS:1) = " "
-                ADD C-ONE TO A-POS
-                SUBTRACT C-ONE FROM A-LEN
+CHECK-SCHEME.
+    *> RFC 2324 section 3: the 23 coffee URI schemes byte for byte.
+    MOVE "N" TO F-SCHEME-OK
+    EVALUATE SCHEME-LEN
+        WHEN 4
+            IF RBUF(T-POS:4) = "kafe" OR RBUF(T-POS:4) = "kava"
+               OR RBUF(T-POS:4) = "kafo" OR RBUF(T-POS:4) = "kohv"
+                MOVE "Y" TO F-SCHEME-OK
             END-IF
-        END-IF
-        IF A-LEN > 0
-            MOVE A-POS TO Q
-            ADD A-LEN TO Q
-            SUBTRACT C-ONE FROM Q
-            IF RBUF(Q:1) = X"0D"
-                SUBTRACT C-ONE FROM A-LEN
+        WHEN 5
+            IF RBUF(T-POS:4) = "kahv"
+                IF RBUF(T-POS + 4:1) = "a" OR RBUF(T-POS + 4:1) = "i"
+                    MOVE "Y" TO F-SCHEME-OK
+                END-IF
+            ELSE
+                IF RBUF(T-POS:4) = "kaff" AND RBUF(T-POS + 4:1) = "e"
+                    MOVE "Y" TO F-SCHEME-OK
+                END-IF
             END-IF
-        END-IF
-        IF A-LEN < 0 OR A-LEN > C-AA-CAP
-            MOVE "N" TO F-CANON
-            MOVE ZERO TO A-LEN
-        END-IF
-    ELSE
-        MOVE "N" TO F-CANON
-        PERFORM SKIP-HEADER-LINE
-    END-IF.
+        WHEN 6
+            IF RBUF(T-POS:4) = "koff"
+                IF RBUF(T-POS + 4:2) = "ie" OR RBUF(T-POS + 4:2) = "ee"
+                    MOVE "Y" TO F-SCHEME-OK
+                END-IF
+            ELSE
+                IF (RBUF(T-POS:4) = "coff" AND RBUF(T-POS + 4:2) = "ee")
+                   OR (RBUF(T-POS:4) = "akei" AND RBUF(T-POS + 4:2) = "ta")
+                    MOVE "Y" TO F-SCHEME-OK
+                END-IF
+            END-IF
+        WHEN 8
+            IF RBUF(T-POS:8) = "%4Baffee"
+                MOVE "Y" TO F-SCHEME-OK
+            END-IF
+        WHEN 9
+            IF (RBUF(T-POS:8) = "caf%C3%E" AND RBUF(T-POS + 8:1) = "8")
+               OR (RBUF(T-POS:8) = "k%C3%A1v" AND RBUF(T-POS + 8:1) = "a")
+                MOVE "Y" TO F-SCHEME-OK
+            END-IF
+        WHEN 15
+            IF RBUF(T-POS:8) = "q%C3%A6h" AND RBUF(T-POS + 7:8) = "hv%C3%A6"
+                MOVE "Y" TO F-SCHEME-OK
+            END-IF
+        WHEN 18
+            IF RBUF(T-POS + 2:1) = "5"
+                IF RBUF(T-POS:8) = "%E5%92%9"
+                   AND RBUF(T-POS + 8:8) = "6%E5%95%"
+                   AND RBUF(T-POS + 16:2) = "A1"
+                    MOVE "Y" TO F-SCHEME-OK
+                END-IF
+            ELSE
+                IF RBUF(T-POS:8) = "%EC%BB%A"
+                   AND RBUF(T-POS + 8:8) = "4%ED%94%"
+                   AND RBUF(T-POS + 16:2) = "BC"
+                    MOVE "Y" TO F-SCHEME-OK
+                END-IF
+            END-IF
+        WHEN 24
+            EVALUATE RBUF(T-POS + 2:1)
+                WHEN "9"
+                    IF RBUF(T-POS:8) = "%D9%82%D"
+                       AND RBUF(T-POS + 8:8) = "9%87%D9%"
+                       AND RBUF(T-POS + 16:8) = "88%D8%A9"
+                        MOVE "Y" TO F-SCHEME-OK
+                    END-IF
+                WHEN "E"
+                    IF RBUF(T-POS:8) = "%CE%BA%C"
+                       AND RBUF(T-POS + 8:8) = "E%B1%CF%"
+                       AND RBUF(T-POS + 16:8) = "86%CE%AD"
+                        MOVE "Y" TO F-SCHEME-OK
+                    END-IF
+                WHEN "0"
+                    IF RBUF(T-POS:8) = "%D0%BA%D"
+                       AND RBUF(T-POS + 8:8) = "0%BE%D1%"
+                       AND RBUF(T-POS + 16:8) = "84%D0%B5"
+                        MOVE "Y" TO F-SCHEME-OK
+                    END-IF
+            END-EVALUATE
+        WHEN 36
+            EVALUATE RBUF(T-POS + 4:1)
+                WHEN "A"
+                    IF RBUF(T-POS:8) = "%E0%A4%9"
+                       AND RBUF(T-POS + 8:8) = "5%E0%A5%"
+                       AND RBUF(T-POS + 16:8) = "8C%E0%A4"
+                       AND RBUF(T-POS + 24:8) = "%AB%E0%A"
+                       AND RBUF(T-POS + 32:4) = "5%80"
+                        MOVE "Y" TO F-SCHEME-OK
+                    END-IF
+                WHEN "8"
+                    IF RBUF(T-POS:8) = "%E3%82%B"
+                       AND RBUF(T-POS + 8:8) = "3%E3%83%"
+                       AND RBUF(T-POS + 16:8) = "BC%E3%83"
+                       AND RBUF(T-POS + 24:8) = "%92%E3%8"
+                       AND RBUF(T-POS + 32:4) = "3%BC"
+                        MOVE "Y" TO F-SCHEME-OK
+                    END-IF
+                WHEN "B"
+                    IF RBUF(T-POS:8) = "%E0%B8%8"
+                       AND RBUF(T-POS + 8:8) = "1%E0%B8%"
+                       AND RBUF(T-POS + 16:8) = "B2%E0%B9"
+                       AND RBUF(T-POS + 24:8) = "%81%E0%B"
+                       AND RBUF(T-POS + 32:4) = "8%9F"
+                        MOVE "Y" TO F-SCHEME-OK
+                    END-IF
+            END-EVALUATE
+    END-EVALUATE.
 
-CALL-REPLY-AT.
-    MOVE M-LEN-U TO AT-METHOD-L
-    MOVE RBUF(M-POS:M-LEN) TO AT-METHOD-B(1:M-LEN)
-    IF T-POS > C-FOUR AND C-POS > C-FOUR AND B-POS > C-FOUR
-        AND (A-LEN = 0 OR A-POS > C-FOUR)
-        PERFORM PLANT-REPLY-FIELDS
-        IF A-LEN > 0
-            CALL "REPLY-AT" USING BY REFERENCE
-                AT-METHOD VIEW-TGT VIEW-CT VIEW-AA VIEW-BODY RSP
+SKIP-AA-OWS.
+    PERFORM UNTIL G-CUR >= G-END
+        IF RBUF(G-CUR:1) NOT = " "
+           AND RBUF(G-CUR:1) NOT = X"09"
+           AND RBUF(G-CUR:1) NOT = X"0D"
+            EXIT PERFORM
+        END-IF
+        ADD 1 TO G-CUR
+    END-PERFORM.
+
+PARSE-ADDITIONS.
+    PERFORM VARYING AA-IDX FROM C-ONE BY 1 UNTIL AA-IDX > F-AA-COUNT OR G-BAD = 1
+        MOVE AA-POS(AA-IDX) TO G-CUR
+        MOVE G-CUR TO G-END
+        ADD AA-LEN(AA-IDX) TO G-END
+        PERFORM UNTIL G-CUR >= G-END OR G-BAD = 1
+            PERFORM SKIP-AA-OWS
+            IF G-CUR >= G-END
+                EXIT PERFORM
+            END-IF
+            IF RBUF(G-CUR:1) = ","
+                ADD 1 TO G-CUR
+                EXIT PERFORM CYCLE
+            END-IF
+            MOVE G-END TO G-REM
+            SUBTRACT G-CUR FROM G-REM
+            IF G-REM < 3
+                MOVE C-ONE TO G-BAD
+                EXIT PERFORM
+            END-IF
+            MOVE RBUF(G-CUR:1) TO G-C0-X
+            MOVE RBUF(G-CUR + 2:1) TO G-C2-X
+            MOVE G-HASH-T0(G-C0-N + 1) TO G-H
+            ADD G-HASH-T2(G-C2-N + 1) TO G-H
+            MOVE G-HASH-ID(G-H) TO G-ID
+            IF G-ID = 0
+                MOVE C-ONE TO G-BAD
+                EXIT PERFORM
+            END-IF
+            MOVE G-MLEN(G-ID) TO G-NLEN
+            IF G-REM < G-NLEN
+                MOVE C-ONE TO G-BAD
+                EXIT PERFORM
+            END-IF
+            IF G-NLEN >= 8
+                MOVE G-CUR TO G-S
+                ADD G-NLEN TO G-S
+                SUBTRACT 8 FROM G-S
+                IF RBUF(G-CUR:8) NOT = G-MH8(G-ID)
+                   OR RBUF(G-S:8) NOT = G-MT8(G-ID)
+                    MOVE C-ONE TO G-BAD
+                    EXIT PERFORM
+                END-IF
+            ELSE
+                IF G-NLEN >= 4
+                    MOVE G-CUR TO G-S
+                    ADD G-NLEN TO G-S
+                    SUBTRACT 4 FROM G-S
+                    IF RBUF(G-CUR:4) NOT = G-MH4(G-ID)
+                       OR RBUF(G-S:4) NOT = G-MT4(G-ID)
+                        MOVE C-ONE TO G-BAD
+                        EXIT PERFORM
+                    END-IF
+                ELSE
+                    IF RBUF(G-CUR:2) NOT = "Ru" OR RBUF(G-CUR + 2:1) NOT = "m"
+                        MOVE C-ONE TO G-BAD
+                        EXIT PERFORM
+                    END-IF
+                END-IF
+            END-IF
+            ADD G-NLEN TO G-CUR
+            PERFORM SKIP-AA-OWS
+            MOVE C-ONE-MILLION TO G-Q
+            IF G-CUR < G-END
+                IF RBUF(G-CUR:1) = ","
+                    ADD 1 TO G-CUR
+                ELSE
+                    IF RBUF(G-CUR:1) = ";"
+                        PERFORM PARSE-ITEM-PARAMS
+                        IF G-CUR < G-END AND RBUF(G-CUR:1) = ","
+                            ADD 1 TO G-CUR
+                        END-IF
+                    ELSE
+                        *> Trailing non-separator chars mean unknown addition name.
+                        MOVE C-ONE TO G-BAD
+                        EXIT PERFORM
+                    END-IF
+                END-IF
+            END-IF
+            IF G-Q > 0 AND G-CNT < MAX-CUP
+                ADD 1 TO G-CNT
+                MOVE G-ID TO G-CUP-ID(G-CNT)
+                MOVE G-Q TO G-CUP-Q(G-CNT)
+                IF G-ID >= 11
+                    MOVE C-ONE TO G-ALC
+                END-IF
+            END-IF
+        END-PERFORM
+    END-PERFORM.
+
+PARSE-ITEM-PARAMS.
+    PERFORM UNTIL G-CUR >= G-END OR RBUF(G-CUR:1) NOT = ";"
+        ADD 1 TO G-CUR
+        PERFORM SKIP-AA-OWS
+        MOVE G-CUR TO G-S
+        ADD 5 TO G-S
+        IF G-S <= G-END AND RBUF(G-CUR:4) = "q=0."
+            MOVE RBUF(G-CUR + 4:1) TO G-DG-X
+            IF G-DG-N >= 48 AND G-DG-N <= 57
+                IF G-S >= G-END
+                   OR RBUF(G-S:1) = "," OR RBUF(G-S:1) = ";"
+                   OR RBUF(G-S:1) = " " OR RBUF(G-S:1) = X"09"
+                   OR RBUF(G-S:1) = X"0D"
+                    MOVE G-TENTHS(G-DG-N - 47) TO G-Q
+                    MOVE G-S TO G-CUR
+                    PERFORM SKIP-AA-OWS
+                    IF G-CUR < G-END
+                       AND RBUF(G-CUR:1) NOT = ","
+                       AND RBUF(G-CUR:1) NOT = ";"
+                        PERFORM SKIP-TO-PARAM-END
+                    END-IF
+                ELSE
+                    PERFORM PARSE-PARAM-GENERAL
+                END-IF
+            ELSE
+                PERFORM PARSE-PARAM-GENERAL
+            END-IF
         ELSE
-            MOVE ZERO TO AT-AA-L
-            CALL "REPLY-AT" USING BY REFERENCE
-                AT-METHOD VIEW-TGT VIEW-CT AT-AA VIEW-BODY RSP
+            PERFORM PARSE-PARAM-GENERAL
         END-IF
-        PERFORM UNPLANT-REPLY-FIELDS
+    END-PERFORM.
+
+SKIP-TO-PARAM-END.
+    PERFORM UNTIL G-CUR >= G-END
+        IF RBUF(G-CUR:1) = "," OR RBUF(G-CUR:1) = ";"
+            EXIT PERFORM
+        END-IF
+        ADD 1 TO G-CUR
+    END-PERFORM.
+
+PARSE-PARAM-GENERAL.
+    MOVE G-CUR TO G-PSTART
+    PERFORM UNTIL G-CUR >= G-END
+        IF RBUF(G-CUR:1) = "=" OR RBUF(G-CUR:1) = ";" OR RBUF(G-CUR:1) = ","
+            EXIT PERFORM
+        END-IF
+        ADD 1 TO G-CUR
+    END-PERFORM
+    IF G-CUR >= G-END OR RBUF(G-CUR:1) NOT = "="
+        EXIT PARAGRAPH
+    END-IF
+    MOVE G-CUR TO G-PEND
+    PERFORM UNTIL G-PEND <= G-PSTART
+        IF RBUF(G-PEND - 1:1) NOT = " "
+           AND RBUF(G-PEND - 1:1) NOT = X"09"
+           AND RBUF(G-PEND - 1:1) NOT = X"0D"
+            EXIT PERFORM
+        END-IF
+        SUBTRACT 1 FROM G-PEND
+    END-PERFORM
+    MOVE G-PEND TO G-PKLEN
+    SUBTRACT G-PSTART FROM G-PKLEN
+    ADD 1 TO G-CUR
+    IF G-PKLEN = 1 AND (RBUF(G-PSTART:1) = "q" OR RBUF(G-PSTART:1) = "Q")
+        PERFORM SKIP-AA-OWS
+        PERFORM PARSE-Q-GENERAL
+    END-IF
+    PERFORM SKIP-TO-PARAM-END.
+
+PARSE-Q-GENERAL.
+    *> Parse decimal weight in millionths (matching muro/htcpcp.muro).
+    MOVE ZERO TO G-INTV G-FRAC G-ND
+    PERFORM UNTIL G-CUR >= G-END
+        IF RBUF(G-CUR:1) < "0" OR RBUF(G-CUR:1) > "9"
+            EXIT PERFORM
+        END-IF
+        IF G-INTV < C-ONE-MILLION
+            MOVE RBUF(G-CUR:1) TO G-DG-X
+            MOVE G-INTV TO G-INT-TMP
+            ADD G-INT-TMP TO G-INT-TMP
+            ADD G-INT-TMP TO G-INT-TMP
+            ADD G-INTV TO G-INT-TMP
+            ADD G-INT-TMP TO G-INT-TMP
+            MOVE G-INT-TMP TO G-INTV
+            ADD G-DG-N TO G-INTV
+            SUBTRACT 48 FROM G-INTV
+        END-IF
+        ADD 1 TO G-CUR
+    END-PERFORM
+    IF G-CUR < G-END AND RBUF(G-CUR:1) = "."
+        ADD 1 TO G-CUR
+        PERFORM UNTIL G-CUR >= G-END
+            IF RBUF(G-CUR:1) < "0" OR RBUF(G-CUR:1) > "9"
+                EXIT PERFORM
+            END-IF
+            IF G-ND < 6
+                ADD 1 TO G-ND
+                MOVE RBUF(G-CUR:1) TO G-DG-X
+                MOVE ZERO TO DIG
+                ADD G-DG-N TO DIG
+                SUBTRACT 48 FROM DIG
+                PERFORM VARYING G-DIG-I FROM C-ONE BY 1 UNTIL G-DIG-I > DIG
+                    ADD G-POW10(G-ND) TO G-FRAC
+                END-PERFORM
+            END-IF
+            ADD 1 TO G-CUR
+        END-PERFORM
+    END-IF
+    IF G-INTV = 0
+        MOVE G-FRAC TO G-Q
     ELSE
-        MOVE T-LEN-U TO AT-TGT-L
-        IF T-LEN > 0
-            MOVE RBUF(T-POS:T-LEN) TO AT-TGT-B(1:T-LEN)
+        IF G-INTV < 10
+            MOVE G-FRAC TO G-Q
+            PERFORM VARYING G-DIG-I FROM C-ONE BY 1 UNTIL G-DIG-I > G-INTV
+                ADD C-ONE-MILLION TO G-Q
+            END-PERFORM
+        ELSE
+            MOVE C-TEN-MILLION TO G-Q
         END-IF
-        MOVE C-LEN-U TO AT-CT-L
-        IF C-LEN > 0
-            MOVE RBUF(C-POS:C-LEN) TO AT-CT-B(1:C-LEN)
-        END-IF
-        MOVE A-LEN-U TO AT-AA-L
-        IF A-LEN > 0
-            MOVE RBUF(A-POS:A-LEN) TO AT-AA-B(1:A-LEN)
-        END-IF
-        MOVE B-LEN-U TO AT-BODY-L
-        IF B-LEN > 0
-            MOVE RBUF(B-POS:B-LEN) TO AT-BODY-B(1:B-LEN)
-        END-IF
-        CALL "REPLY-AT" USING BY REFERENCE AT-METHOD AT-TGT AT-CT AT-AA AT-BODY RSP
     END-IF.
 
-PLANT-REPLY-FIELDS.
-    MOVE T-POS TO S
-    SUBTRACT C-FOUR FROM S
-    MOVE RBUF(S:4) TO SAVE-T
-    SET ADDRESS OF VIEW-TGT TO ADDRESS OF RBUF(S:1)
-    MOVE T-LEN-U TO VIEW-TGT-L
-    MOVE C-POS TO S
-    SUBTRACT C-FOUR FROM S
-    MOVE RBUF(S:4) TO SAVE-C
-    SET ADDRESS OF VIEW-CT TO ADDRESS OF RBUF(S:1)
-    MOVE C-LEN-U TO VIEW-CT-L
-    MOVE B-POS TO S
-    SUBTRACT C-FOUR FROM S
-    MOVE RBUF(S:4) TO SAVE-B
-    SET ADDRESS OF VIEW-BODY TO ADDRESS OF RBUF(S:1)
-    MOVE B-LEN-U TO VIEW-BODY-L
-    IF A-LEN > 0
-        MOVE A-POS TO S
-        SUBTRACT C-FOUR FROM S
-        MOVE RBUF(S:4) TO SAVE-A
-        SET ADDRESS OF VIEW-AA TO ADDRESS OF RBUF(S:1)
-        MOVE A-LEN-U TO VIEW-AA-L
+WRITE-CL-DIGITS.
+    MOVE G-PLEN TO G-N
+    IF G-N < 10
+        MOVE DEC-DIGITS(G-N + 1:1) TO RSP-B(G-WPOS:1)
+        ADD 1 TO G-WPOS
+    ELSE
+        IF G-N < 100
+            MOVE ZERO TO G-D10
+            PERFORM UNTIL G-N < 10
+                SUBTRACT 10 FROM G-N
+                ADD 1 TO G-D10
+            END-PERFORM
+            MOVE DEC-DIGITS(G-D10 + 1:1) TO RSP-B(G-WPOS:1)
+            MOVE DEC-DIGITS(G-N + 1:1) TO RSP-B(G-WPOS + 1:1)
+            ADD 2 TO G-WPOS
+        ELSE
+            MOVE ZERO TO G-D1000 G-D100 G-D10
+            PERFORM UNTIL G-N < 1000
+                SUBTRACT 1000 FROM G-N
+                ADD 1 TO G-D1000
+            END-PERFORM
+            PERFORM UNTIL G-N < 100
+                SUBTRACT 100 FROM G-N
+                ADD 1 TO G-D100
+            END-PERFORM
+            PERFORM UNTIL G-N < 10
+                SUBTRACT 10 FROM G-N
+                ADD 1 TO G-D10
+            END-PERFORM
+            IF G-PLEN >= 1000
+                MOVE DEC-DIGITS(G-D1000 + 1:1) TO RSP-B(G-WPOS:1)
+                ADD 1 TO G-WPOS
+            END-IF
+            MOVE DEC-DIGITS(G-D100 + 1:1) TO RSP-B(G-WPOS:1)
+            MOVE DEC-DIGITS(G-D10 + 1:1) TO RSP-B(G-WPOS + 1:1)
+            MOVE DEC-DIGITS(G-N + 1:1) TO RSP-B(G-WPOS + 2:1)
+            ADD 3 TO G-WPOS
+        END-IF
     END-IF.
 
-UNPLANT-REPLY-FIELDS.
-    MOVE T-POS TO S
-    SUBTRACT C-FOUR FROM S
-    MOVE SAVE-T TO RBUF(S:4)
-    MOVE C-POS TO S
-    SUBTRACT C-FOUR FROM S
-    MOVE SAVE-C TO RBUF(S:4)
-    MOVE B-POS TO S
-    SUBTRACT C-FOUR FROM S
-    MOVE SAVE-B TO RBUF(S:4)
-    IF A-LEN > 0
-        MOVE A-POS TO S
-        SUBTRACT C-FOUR FROM S
-        MOVE SAVE-A TO RBUF(S:4)
-    END-IF.
+BUILD-400.
+    MOVE HDR-400 TO RSP-B(1:68)
+    MOVE C-69 TO G-WPOS
+    MOVE C-ELEVEN TO G-PLEN
+    PERFORM WRITE-CL-DIGITS
+    MOVE HDR-END TO RSP-B(G-WPOS:4)
+    ADD 4 TO G-WPOS
+    MOVE BODY-BAD-REQ TO RSP-B(G-WPOS:11)
+    ADD 11 TO G-WPOS
+    SUBTRACT 1 FROM G-WPOS
+    MOVE G-WPOS TO RSP-L-S.
+
+BUILD-418.
+    MOVE HDR-418 TO RSP-B(1:69)
+    MOVE C-70 TO G-WPOS
+    MOVE C-FIFTEEN TO G-PLEN
+    PERFORM WRITE-CL-DIGITS
+    MOVE HDR-END TO RSP-B(G-WPOS:4)
+    ADD 4 TO G-WPOS
+    MOVE BODY-TEAPOT TO RSP-B(G-WPOS:15)
+    ADD 15 TO G-WPOS
+    SUBTRACT 1 FROM G-WPOS
+    MOVE G-WPOS TO RSP-L-S.
+
+BUILD-406.
+    *> Assemble the RFC 2324 menu body dynamically from the 14 menu items.
+    MOVE ZERO TO G-PLEN
+    PERFORM VARYING G-MENU-I FROM C-ONE BY 1 UNTIL G-MENU-I > 14
+        IF G-MENU-I > 1
+            MOVE COMMA-SP TO G-BODY-BUF(G-PLEN + 1:2)
+            ADD 2 TO G-PLEN
+        END-IF
+        MOVE G-MPAD(G-MENU-I) TO G-BODY-BUF(G-PLEN + 1:16)
+        ADD G-MLEN(G-MENU-I) TO G-PLEN
+    END-PERFORM
+    MOVE HDR-406 TO RSP-B(1:71)
+    MOVE C-72 TO G-WPOS
+    PERFORM WRITE-CL-DIGITS
+    MOVE HDR-END TO RSP-B(G-WPOS:4)
+    ADD 4 TO G-WPOS
+    MOVE G-BODY-BUF(1:G-PLEN) TO RSP-B(G-WPOS:G-PLEN)
+    ADD G-PLEN TO G-WPOS
+    SUBTRACT 1 FROM G-WPOS
+    MOVE G-WPOS TO RSP-L-S.
+
+BUILD-200-STOPPED.
+    IF G-ALC = 1
+        MOVE HDR-200-NO TO RSP-B(1:69)
+        MOVE C-70 TO G-WPOS
+    ELSE
+        MOVE HDR-200-AWAKE TO RSP-B(1:80)
+        MOVE C-81 TO G-WPOS
+    END-IF
+    MOVE C-SEVEN TO G-PLEN
+    PERFORM WRITE-CL-DIGITS
+    MOVE HDR-END TO RSP-B(G-WPOS:4)
+    ADD 4 TO G-WPOS
+    MOVE BODY-STOPPED TO RSP-B(G-WPOS:7)
+    ADD 7 TO G-WPOS
+    SUBTRACT 1 FROM G-WPOS
+    MOVE G-WPOS TO RSP-L-S.
+
+BUILD-200-BREW.
+    IF G-CNT = 0
+        MOVE HDR-200-AWAKE TO RSP-B(1:80)
+        MOVE C-81 TO G-WPOS
+        MOVE C-FIVE TO G-PLEN
+        PERFORM WRITE-CL-DIGITS
+        MOVE HDR-END TO RSP-B(G-WPOS:4)
+        ADD 4 TO G-WPOS
+        MOVE BODY-BLACK TO RSP-B(G-WPOS:5)
+        ADD 5 TO G-WPOS
+        SUBTRACT 1 FROM G-WPOS
+        MOVE G-WPOS TO RSP-L-S
+        EXIT PARAGRAPH
+    END-IF
+    IF G-CNT = 1
+        MOVE G-CUP-ID(1) TO G-ID
+        MOVE G-MLEN(G-ID) TO G-PLEN
+        IF G-ALC = 1
+            MOVE HDR-200-NO TO RSP-B(1:69)
+            MOVE C-70 TO G-WPOS
+        ELSE
+            MOVE HDR-200-AWAKE TO RSP-B(1:80)
+            MOVE C-81 TO G-WPOS
+        END-IF
+        PERFORM WRITE-CL-DIGITS
+        MOVE HDR-END TO RSP-B(G-WPOS:4)
+        ADD 4 TO G-WPOS
+        MOVE G-MPAD(G-ID) TO RSP-B(G-WPOS:16)
+        ADD G-PLEN TO G-WPOS
+        SUBTRACT 1 FROM G-WPOS
+        MOVE G-WPOS TO RSP-L-S
+        EXIT PARAGRAPH
+    END-IF
+    *> Stable descending sort by weight (equal weights stay in request order).
+    IF G-CNT = 2
+        IF G-CUP-Q(1) < G-CUP-Q(2)
+            MOVE G-CUP-ID(1) TO G-TI
+            MOVE G-CUP-ID(2) TO G-CUP-ID(1)
+            MOVE G-TI TO G-CUP-ID(2)
+            MOVE G-CUP-Q(1) TO G-TQ
+            MOVE G-CUP-Q(2) TO G-CUP-Q(1)
+            MOVE G-TQ TO G-CUP-Q(2)
+        END-IF
+    ELSE
+        PERFORM VARYING G-SORT-I FROM C-TWO BY 1 UNTIL G-SORT-I > G-CNT
+            MOVE G-CUP-ID(G-SORT-I) TO G-KEY-ID
+            MOVE G-CUP-Q(G-SORT-I) TO G-KEY-Q
+            MOVE G-SORT-I TO G-SORT-J
+            SUBTRACT 1 FROM G-SORT-J
+            PERFORM UNTIL G-SORT-J < 1
+                IF G-CUP-Q(G-SORT-J) >= G-KEY-Q
+                    EXIT PERFORM
+                END-IF
+                MOVE G-CUP-ID(G-SORT-J) TO G-CUP-ID(G-SORT-J + 1)
+                MOVE G-CUP-Q(G-SORT-J) TO G-CUP-Q(G-SORT-J + 1)
+                SUBTRACT 1 FROM G-SORT-J
+            END-PERFORM
+            MOVE G-KEY-ID TO G-CUP-ID(G-SORT-J + 1)
+            MOVE G-KEY-Q TO G-CUP-Q(G-SORT-J + 1)
+        END-PERFORM
+    END-IF
+    MOVE ZERO TO G-PLEN
+    PERFORM VARYING G-SORT-I FROM C-ONE BY 1 UNTIL G-SORT-I > G-CNT
+        IF G-SORT-I > 1
+            ADD 2 TO G-PLEN
+        END-IF
+        ADD G-MLEN(G-CUP-ID(G-SORT-I)) TO G-PLEN
+    END-PERFORM
+    IF G-ALC = 1
+        MOVE HDR-200-NO TO RSP-B(1:69)
+        MOVE C-70 TO G-WPOS
+    ELSE
+        MOVE HDR-200-AWAKE TO RSP-B(1:80)
+        MOVE C-81 TO G-WPOS
+    END-IF
+    PERFORM WRITE-CL-DIGITS
+    MOVE HDR-END TO RSP-B(G-WPOS:4)
+    ADD 4 TO G-WPOS
+    PERFORM VARYING G-SORT-I FROM C-ONE BY 1 UNTIL G-SORT-I > G-CNT
+        IF G-SORT-I > 1
+            MOVE COMMA-SP TO RSP-B(G-WPOS:2)
+            ADD 2 TO G-WPOS
+        END-IF
+        MOVE G-CUP-ID(G-SORT-I) TO G-ID
+        MOVE G-MPAD(G-ID) TO RSP-B(G-WPOS:16)
+        ADD G-MLEN(G-ID) TO G-WPOS
+    END-PERFORM
+    SUBTRACT 1 FROM G-WPOS
+    MOVE G-WPOS TO RSP-L-S.
 
 CALL-REPLY-FULL.
     IF RPOS = 1
@@ -1767,3 +2311,15 @@ CALL-REPLY-FULL.
     END-IF.
 
 END PROGRAM server.
+
+>>IF LINUX DEFINED
+IDENTIFICATION DIVISION.
+PROGRAM-ID. muro_on_term.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 STOP-FLAG           PIC X EXTERNAL.
+PROCEDURE DIVISION.
+    MOVE "Y" TO STOP-FLAG
+    GOBACK.
+END PROGRAM muro_on_term.
+>>END-IF
