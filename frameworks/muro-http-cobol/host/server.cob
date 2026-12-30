@@ -85,7 +85,7 @@ WORKING-STORAGE SECTION.
 01 C-RBUF-CAP          BINARY-LONG VALUE 16384.
 01 HOLD-SIZE           BINARY-LONG VALUE 114704.
 01 OPT-ONE             BINARY-LONG VALUE 1.
-01 LF-CHAR             PIC X VALUE X"0A".
+01 ALL-LF-16           PIC X(16) VALUE ALL X"0A".
 
 *> Listener and workers.
 >>IF LINUX DEFINED
@@ -239,35 +239,40 @@ WORKING-STORAGE SECTION.
 01 KEEP-LEN            BINARY-LONG.
 01 OUT-LEN             BINARY-LONG.
 01 OUT-OFF             BINARY-LONG.
-01 BLOCKED             PIC X.
-01 DEAD                PIC X.
-01 CLOSE-AFTER         PIC X.
+01 CONN-FLAGS.
+   05 BLOCKED          PIC X.
+   05 DEAD             PIC X.
+   05 CLOSE-AFTER      PIC X.
+   05 CONN-PAD         PIC X.
 01 F-HAS-DATA          PIC X.
-01 F-RL-DONE           PIC X.
 
-*> Generic HTTP/1.1 framing state.
-01 F-STATE             PIC X.
-01 F-CLOSE             PIC X.
-01 F-KEEP              PIC X.
-01 F-HTTP10            PIC X.
-01 F-BAD-CL            PIC X.
-01 F-USE-FRAMED        PIC X.
-01 F-CLEN              BINARY-LONG.
-01 F-CLEN-U REDEFINES F-CLEN BINARY-LONG UNSIGNED.
+*> Generic HTTP/1.1 framing state (grouped for single-store init).
+01 F-FLAG-GRP.
+   05 F-STATE          PIC X.
+   05 F-CLOSE          PIC X.
+   05 F-KEEP           PIC X.
+   05 F-HTTP10         PIC X.
+   05 F-BAD-CL         PIC X.
+   05 F-RL-DONE        PIC X.
+   05 F-USE-FRAMED     PIC X.
+   05 F-HAS-CL         PIC X.
+01 F-ZERO-GRP.
+   05 F-CLEN           BINARY-LONG.
+   05 F-CLEN-U REDEFINES F-CLEN BINARY-LONG UNSIGNED.
+   05 F-AA-COUNT       BINARY-LONG.
+   05 F-M-LEN          BINARY-LONG.
+   05 F-M-LEN-U REDEFINES F-M-LEN BINARY-LONG UNSIGNED.
+   05 F-T-LEN          BINARY-LONG.
+   05 F-T-LEN-U REDEFINES F-T-LEN BINARY-LONG UNSIGNED.
+   05 F-CT-LEN         BINARY-LONG.
+   05 F-CT-LEN-U REDEFINES F-CT-LEN BINARY-LONG UNSIGNED.
+   05 F-AA-POS         BINARY-LONG.
+   05 F-AA-LEN         BINARY-LONG.
+   05 F-AA-LEN-U REDEFINES F-AA-LEN BINARY-LONG UNSIGNED.
 01 F-NEED              BINARY-LONG.
 01 F-NEED-U REDEFINES F-NEED BINARY-LONG UNSIGNED.
-01 F-AA-COUNT          BINARY-LONG.
-01 F-M-LEN             BINARY-LONG.
-01 F-M-LEN-U REDEFINES F-M-LEN BINARY-LONG UNSIGNED.
 01 F-T-POS             BINARY-LONG.
-01 F-T-LEN             BINARY-LONG.
-01 F-T-LEN-U REDEFINES F-T-LEN BINARY-LONG UNSIGNED.
 01 F-CT-POS            BINARY-LONG.
-01 F-CT-LEN            BINARY-LONG.
-01 F-CT-LEN-U REDEFINES F-CT-LEN BINARY-LONG UNSIGNED.
-01 F-AA-POS            BINARY-LONG.
-01 F-AA-LEN            BINARY-LONG.
-01 F-AA-LEN-U REDEFINES F-AA-LEN BINARY-LONG UNSIGNED.
 01 P                   BINARY-LONG.
 01 Q                   BINARY-LONG.
 01 S                   BINARY-LONG.
@@ -590,7 +595,7 @@ EVENT-LOOP.
                     MOVE CALL-INT TO RLEN
                     MOVE RLEN TO RLEN-END
                     ADD 1 TO RLEN-END
-                    MOVE LF-CHAR TO RBUF(RLEN-END:1)
+                    MOVE ALL-LF-16 TO RBUF(RLEN-END:16)
                     MOVE C-ONE TO RPOS
                 END-IF
             ELSE
@@ -627,7 +632,7 @@ EVENT-LOOP.
                             MOVE CALL-INT TO RLEN
                             MOVE RLEN TO RLEN-END
                             ADD 1 TO RLEN-END
-                            MOVE LF-CHAR TO RBUF(RLEN-END:1)
+                            MOVE ALL-LF-16 TO RBUF(RLEN-END:16)
                             MOVE C-ONE TO RPOS
                         END-IF
                     ELSE
@@ -638,7 +643,7 @@ EVENT-LOOP.
                 *> Generic HTTP/1.1 framing loop; every request is answered by
                 *> Muro-emitted COBOL in core/htcpcp.cob.
                 MOVE ZERO TO WLEN
-                MOVE "N" TO BLOCKED DEAD CLOSE-AFTER
+                MOVE "NNNN" TO CONN-FLAGS
                 PERFORM UNTIL RPOS > RLEN
                     IF WLEN > WBUF-ROOM
                         PERFORM SEND-WBUF
@@ -646,13 +651,9 @@ EVENT-LOOP.
                             EXIT PERFORM
                         END-IF
                     END-IF
-                    MOVE "I" TO F-STATE
-                    MOVE "N" TO F-CLOSE F-KEEP F-HTTP10 F-BAD-CL F-RL-DONE
-                    MOVE "Y" TO F-USE-FRAMED
-                    MOVE ZERO TO F-AA-COUNT F-M-LEN F-T-LEN
-                                 F-CT-LEN F-AA-POS F-AA-LEN
-                    MOVE RPOS TO F-T-POS F-CT-POS
-                    MOVE C-NEG-ONE TO F-CLEN
+                    MOVE "INNNNNYN" TO F-FLAG-GRP
+                    MOVE LOW-VALUES TO F-ZERO-GRP
+                    MOVE RPOS TO F-CT-POS F-AA-POS
                     MOVE RPOS TO P
                     *> 1. Generic HTTP/1.1 request line: METHOD SP TARGET SP VERSION CRLF.
                     PERFORM FOREVER
@@ -671,7 +672,23 @@ EVENT-LOOP.
                             ADD 3 TO P
                             EXIT PERFORM
                         END-IF
-                        ADD 4 TO P
+                        IF RBUF(P + 4:1) <= " "
+                            ADD 4 TO P
+                            EXIT PERFORM
+                        END-IF
+                        IF RBUF(P + 5:1) <= " "
+                            ADD 5 TO P
+                            EXIT PERFORM
+                        END-IF
+                        IF RBUF(P + 6:1) <= " "
+                            ADD 6 TO P
+                            EXIT PERFORM
+                        END-IF
+                        IF RBUF(P + 7:1) <= " "
+                            ADD 7 TO P
+                            EXIT PERFORM
+                        END-IF
+                        ADD 8 TO P
                     END-PERFORM
                     IF P > RLEN
                         PERFORM CHECK-HEAD-LIMIT
@@ -797,12 +814,11 @@ EVENT-LOOP.
                         END-IF
                     END-IF
                     *> 2. Generic HTTP/1.1 header scan until blank line (CRLF or LF).
+                    *> Sentinel ALL-LF-16 at RBUF(RLEN-END:16) bounds every scan so
+                    *> end-of-buffer is caught once inside WHEN X"0A" without a
+                    *> per-header P > RLEN check.
                     IF F-STATE = "R"
                         PERFORM FOREVER
-                            IF P > RLEN
-                                PERFORM CHECK-HEAD-LIMIT
-                                EXIT PERFORM
-                            END-IF
                             EVALUATE RBUF(P:1)
                                 WHEN X"0D"
                                     IF P >= RLEN
@@ -820,12 +836,16 @@ EVENT-LOOP.
                                     END-PERFORM
                                     ADD 1 TO P
                                 WHEN X"0A"
+                                    IF P > RLEN
+                                        PERFORM CHECK-HEAD-LIMIT
+                                        EXIT PERFORM
+                                    END-IF
                                     ADD 1 TO P
                                     MOVE "H" TO F-STATE
                                     EXIT PERFORM
                                 WHEN "C"
                                     IF RBUF(P:8) = "Content-"
-                                        IF RBUF(P + 8:4) = "Type" AND RBUF(P + 12:1) = ":"
+                                        IF RBUF(P + 5:8) = "nt-Type:"
                                             ADD 13 TO P
                                             IF RBUF(P:1) = " "
                                                 ADD 1 TO P
@@ -872,9 +892,7 @@ EVENT-LOOP.
                                             SUBTRACT F-CT-POS FROM F-CT-LEN
                                             ADD 1 TO P
                                         ELSE
-                                            IF RBUF(P + 8:4) = "Leng"
-                                               AND RBUF(P + 12:2) = "th"
-                                               AND RBUF(P + 14:1) = ":"
+                                            IF RBUF(P + 7:8) = "-Length:"
                                                 ADD 15 TO P
                                                 IF RBUF(P:1) = " "
                                                     ADD 1 TO P
@@ -887,11 +905,12 @@ EVENT-LOOP.
                                                     SUBTRACT 48 FROM NUM-VAL
                                                     ADD 3 TO P
                                                     IF P <= RLEN-END
-                                                        IF F-CLEN >= 0 AND F-CLEN NOT = NUM-VAL
+                                                        IF F-HAS-CL = "Y" AND F-CLEN NOT = NUM-VAL
                                                             MOVE "B" TO F-STATE
                                                             EXIT PERFORM
                                                         ELSE
                                                             MOVE NUM-VAL TO F-CLEN
+                                                            MOVE "Y" TO F-HAS-CL
                                                         END-IF
                                                     END-IF
                                                 ELSE
@@ -911,8 +930,7 @@ EVENT-LOOP.
                                         END-IF
                                     ELSE
                                         IF RBUF(P:8) = "Connecti"
-                                           AND RBUF(P + 8:2) = "on"
-                                           AND RBUF(P + 10:1) = ":"
+                                           AND RBUF(P + 3:8) = "nection:"
                                             ADD 11 TO P
                                             PERFORM PARSE-CONN-VAL
                                         ELSE
@@ -1045,28 +1063,23 @@ EVENT-LOOP.
                             END-EVALUATE
                         END-PERFORM
                     END-IF
-                    IF F-STATE = "I"
+                    IF F-STATE NOT = "H"
+                        IF F-STATE = "B"
+                            PERFORM CALL-BAD-FRAME-WBUF
+                            MOVE "Y" TO CLOSE-AFTER
+                        END-IF
                         EXIT PERFORM
                     END-IF
-                    IF F-STATE = "B"
-                        PERFORM CALL-BAD-FRAME-WBUF
-                        MOVE "Y" TO CLOSE-AFTER
-                        EXIT PERFORM
-                    END-IF
-                    IF F-CLEN < 0
-                        MOVE ZERO TO F-CLEN
-                    END-IF
-                    MOVE P TO HEAD-LEN
-                    SUBTRACT RPOS FROM HEAD-LEN
-                    MOVE HEAD-LEN TO F-NEED
+                    MOVE P TO F-NEED
+                    SUBTRACT RPOS FROM F-NEED
                     ADD F-CLEN TO F-NEED
                     IF F-NEED > SLICE-CAP OR F-NEED < 1
                         PERFORM CALL-BAD-FRAME-WBUF
                         MOVE "Y" TO CLOSE-AFTER
                         EXIT PERFORM
                     END-IF
-                    MOVE RPOS TO BODY-END
-                    ADD F-NEED TO BODY-END
+                    MOVE P TO BODY-END
+                    ADD F-CLEN TO BODY-END
                     IF BODY-END > RLEN-END
                         EXIT PERFORM
                     END-IF
@@ -1096,12 +1109,10 @@ EVENT-LOOP.
                             MOVE RBUF(F-CT-POS:F-CT-LEN) TO AT-CT-B(1:F-CT-LEN)
                         END-IF
                         MOVE F-AA-LEN-U TO AT-AA-L
-                        IF F-AA-LEN > 0
-                            IF F-AA-LEN <= 64
-                                MOVE RBUF(F-AA-POS:64) TO AT-AA-B(1:64)
-                            ELSE
-                                MOVE RBUF(F-AA-POS:F-AA-LEN) TO AT-AA-B(1:F-AA-LEN)
-                            END-IF
+                        IF F-AA-LEN <= 64
+                            MOVE RBUF(F-AA-POS:64) TO AT-AA-B(1:64)
+                        ELSE
+                            MOVE RBUF(F-AA-POS:F-AA-LEN) TO AT-AA-B(1:F-AA-LEN)
                         END-IF
                         MOVE F-CLEN-U TO AT-BODY-L
                         IF F-CLEN <= 8
@@ -1133,9 +1144,7 @@ EVENT-LOOP.
                                 PERFORM FINISH-SEND-RSP
                             END-IF
                         END-IF
-                        IF CLOSE-AFTER = "Y"
-                            EXIT PERFORM
-                        END-IF
+                        EXIT PERFORM
                     ELSE
                         IF RSP-L-S > 0
                             MOVE RSP-B(1:RSP-L-S) TO WBUF(WLEN + 1:RSP-L-S)
@@ -1146,8 +1155,7 @@ EVENT-LOOP.
                         END-IF
                     END-IF
                 END-PERFORM
-                IF DEAD = "Y" OR CLOSE-AFTER = "Y" OR RPOS <= RLEN
-                   OR BLOCKED = "Y" OR WLEN > 0
+                IF CONN-FLAGS NOT = "NNNN" OR RPOS <= RLEN OR WLEN > 0
                     PERFORM FINISH-CONN-SLOW
                 END-IF
             END-IF
@@ -1281,7 +1289,7 @@ HANDLE-HELD-CONN.
             MOVE HOLD-IN(1:RLEN) TO RBUF(1:RLEN)
             MOVE RLEN TO RLEN-END
             ADD 1 TO RLEN-END
-            MOVE LF-CHAR TO RBUF(RLEN-END:1)
+            MOVE ALL-LF-16 TO RBUF(RLEN-END:16)
             MOVE ZERO TO HOLD-IN-LEN
             MOVE C-ONE TO RPOS
             MOVE "Y" TO F-HAS-DATA
@@ -1325,7 +1333,7 @@ HANDLE-HELD-CONN.
     ADD CALL-INT TO RLEN
     MOVE RLEN TO RLEN-END
     ADD 1 TO RLEN-END
-    MOVE LF-CHAR TO RBUF(RLEN-END:1)
+    MOVE ALL-LF-16 TO RBUF(RLEN-END:16)
     IF HOLD-IN-LEN NOT = 0
         MOVE ZERO TO HOLD-IN-LEN
     END-IF
@@ -1652,11 +1660,12 @@ PARSE-CL-VAL-SLOW.
             EXIT PARAGRAPH
         END-IF
     END-PERFORM
-    IF F-CLEN >= 0 AND F-CLEN NOT = NUM-VAL
+    IF F-HAS-CL = "Y" AND F-CLEN NOT = NUM-VAL
         MOVE "Y" TO F-BAD-CL
         EXIT PARAGRAPH
     END-IF
-    MOVE NUM-VAL TO F-CLEN.
+    MOVE NUM-VAL TO F-CLEN
+    MOVE "Y" TO F-HAS-CL.
 
 PARSE-CONN-VAL.
     PERFORM UNTIL RBUF(P:1) NOT = " " AND RBUF(P:1) NOT = X"09"

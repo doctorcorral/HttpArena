@@ -2,10 +2,10 @@
 # Verify that core/htcpcp.cob is byte-identical to fresh Muro COBOL emitter
 # output from muro/htcpcp.muro. Exits non-zero if a single byte differs.
 # MURO_ROOT points to a murolang/muro checkout (default: ../muro).
-# Pinned Muro version: v0.29.39 (commit db8e60fd425b8b3e5e8907edd8bee0bfbf9a4877).
+# Pinned Muro version: v0.29.43 (commit 6303bb867ef97f58c5316df3fbdaf84de93d7be2).
 set -eu
-PINNED_MURO_VERSION="v0.29.39"
-PINNED_MURO_COMMIT="db8e60fd425b8b3e5e8907edd8bee0bfbf9a4877"
+PINNED_MURO_VERSION="v0.29.43"
+PINNED_MURO_COMMIT="6303bb867ef97f58c5316df3fbdaf84de93d7be2"
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 MURO_ROOT=${MURO_ROOT:-"$ROOT/../muro"}
 if [ ! -d "$MURO_ROOT" ]; then
